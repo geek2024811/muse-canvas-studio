@@ -1,13 +1,43 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
+import weakref
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 import aiosqlite
 
 from ..config import DB_PATH, ensure_dirs
+
+_WRITE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_write_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _WRITE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WRITE_LOCKS[loop] = lock
+    return lock
+
+
+@asynccontextmanager
+async def open_db(write: bool = False):
+    if write:
+        async with _get_write_lock():
+            async with aiosqlite.connect(DB_PATH, timeout=30.0) as db:
+                await db.execute("PRAGMA busy_timeout=15000")
+                await db.execute("PRAGMA synchronous=NORMAL")
+                yield db
+    else:
+        async with aiosqlite.connect(DB_PATH, timeout=30.0) as db:
+            await db.execute("PRAGMA busy_timeout=15000")
+            yield db
 
 DEFAULT_POOL_SETTINGS: dict[str, Any] = {
     "mode": "mock",
@@ -20,6 +50,12 @@ DEFAULT_POOL_SETTINGS: dict[str, Any] = {
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _clip_str(val: str | None, limit: int = 500) -> str | None:
+    if not isinstance(val, str):
+        return val
+    return val if len(val) <= limit else val[:limit] + "... (已截断)"
 
 
 async def init_db() -> None:
@@ -117,7 +153,7 @@ async def init_db() -> None:
 
 # ---------------- Settings ----------------
 async def get_pool_settings() -> dict[str, Any]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         cur = await db.execute("SELECT value_json FROM settings WHERE key = 'pool'")
         row = await cur.fetchone()
     merged = dict(DEFAULT_POOL_SETTINGS)
@@ -134,7 +170,7 @@ async def save_pool_settings(patch: dict[str, Any]) -> dict[str, Any]:
     for k, v in patch.items():
         if v is not None:
             current[k] = v
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             "INSERT INTO settings (key, value_json) VALUES ('pool', ?) "
             "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
@@ -146,7 +182,7 @@ async def save_pool_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------- External Providers ----------------
 async def list_external_providers(include_secret: bool = False) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM external_providers ORDER BY created_at DESC")
         rows = await cur.fetchall()
@@ -172,7 +208,7 @@ async def list_external_providers(include_secret: bool = False) -> list[dict[str
 async def create_external_provider(name: str, base_url: str, api_key: str, models: list[str]) -> dict[str, Any]:
     pid = f"prov_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             "INSERT INTO external_providers (id, name, kind, base_url, api_key, models_json, enabled, created_at) "
             "VALUES (?, ?, 'openai_compat', ?, ?, ?, 1, ?)",
@@ -191,7 +227,7 @@ async def create_external_provider(name: str, base_url: str, api_key: str, model
 
 
 async def delete_external_provider(pid: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute("DELETE FROM external_providers WHERE id = ?", (pid,))
         await db.commit()
 
@@ -210,7 +246,7 @@ def _row_to_project(row: aiosqlite.Row) -> dict[str, Any]:
 
 
 async def list_projects() -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM projects ORDER BY updated_at DESC")
         rows = await cur.fetchall()
@@ -218,7 +254,7 @@ async def list_projects() -> list[dict[str, Any]]:
 
 
 async def get_project(project_id: str) -> dict[str, Any] | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM projects WHERE id = ?", (project_id,))
         row = await cur.fetchone()
@@ -229,7 +265,7 @@ async def create_project(name: str, template_type: str, graph_json: dict[str, An
     pid = f"proj_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
     g_str = json.dumps(graph_json, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             "INSERT INTO projects (id, name, template_type, current_version, graph_json, created_at, updated_at) "
             "VALUES (?, ?, ?, 1, ?, ?, ?)",
@@ -266,7 +302,7 @@ async def update_project(
     next_ver = existing["current_version"] + (1 if bump_version and graph_json is not None else 0)
     now = utc_now_iso()
     g_str = json.dumps(next_graph, ensure_ascii=False)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             "UPDATE projects SET name = ?, current_version = ?, graph_json = ?, updated_at = ? WHERE id = ?",
             (next_name, next_ver, g_str, now, project_id),
@@ -290,7 +326,7 @@ async def update_project(
 
 
 async def delete_project(project_id: str) -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         await db.execute("DELETE FROM canvas_snapshots WHERE project_id = ?", (project_id,))
         await db.commit()
@@ -308,7 +344,7 @@ async def sync_node_runtime_to_project(
     output: dict[str, Any] | None = None,
 ) -> None:
     """Persist live node execution state & generated media URLs into projects.graph_json so reloads keep previews."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         cur = await db.execute("SELECT graph_json FROM projects WHERE id = ?", (project_id,))
         row = await cur.fetchone()
         if not row:
@@ -322,11 +358,11 @@ async def sync_node_runtime_to_project(
             data["status"] = status
             data["progress"] = progress
             if status_message is not None:
-                data["statusMessage"] = status_message
-            data["queueReason"] = queue_reason
+                data["statusMessage"] = _clip_str(status_message, 500)
+            data["queueReason"] = _clip_str(queue_reason, 300)
             if account_label:
                 data["accountLabel"] = account_label
-            data["error"] = error
+            data["error"] = _clip_str(error, 500)
             if output:
                 if output.get("preview_url"):
                     data["previewUrl"] = output["preview_url"]
@@ -368,7 +404,7 @@ async def sync_node_runtime_to_project(
 async def create_run(project_id: str, mode: str, total_nodes: int) -> dict[str, Any]:
     rid = f"run_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             "INSERT INTO workflow_runs (id, project_id, status, mode, completed_nodes, total_nodes, started_at) "
             "VALUES (?, ?, 'running', ?, 0, ?, ?)",
@@ -407,16 +443,28 @@ async def update_run(run_id: str, **fields: Any) -> dict[str, Any] | None:
         return await get_run(run_id)
     cols = ", ".join(f"{k} = ?" for k in updates)
     vals = list(updates.values()) + [run_id]
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(f"UPDATE workflow_runs SET {cols} WHERE id = ?", vals)
         await db.commit()
     return await get_run(run_id)
 
 
 async def get_run(run_id: str) -> dict[str, Any] | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM workflow_runs WHERE id = ?", (run_id,))
+        row = await cur.fetchone()
+    return dict(row) if row else None
+
+
+async def get_active_run_for_project(project_id: str) -> dict[str, Any] | None:
+    async with open_db(write=False) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT * FROM workflow_runs WHERE project_id = ? AND status IN ('running', 'paused') "
+            "ORDER BY started_at DESC LIMIT 1",
+            (project_id,),
+        )
         row = await cur.fetchone()
     return dict(row) if row else None
 
@@ -439,10 +487,13 @@ async def upsert_node_execution(
 ) -> dict[str, Any]:
     eid = f"{run_id}__{node_id}"
     now = utc_now_iso()
+    status_message = _clip_str(status_message, 500)
+    queue_reason = _clip_str(queue_reason, 300)
+    error = _clip_str(error, 500)
     started = now if status in ("running", "queued") else None
     finished = now if status in ("completed", "failed", "cancelled") else None
     out_str = json.dumps(output, ensure_ascii=False) if output is not None else None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         cur = await db.execute("SELECT started_at, output_json FROM node_executions WHERE id = ?", (eid,))
         existing = await cur.fetchone()
         if existing:
@@ -529,7 +580,7 @@ async def upsert_node_execution(
 
 
 async def list_recent_tasks(limit: int = 100) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             """
@@ -546,7 +597,7 @@ async def list_recent_tasks(limit: int = 100) -> list[dict[str, Any]]:
 
 
 async def get_run_nodes(run_id: str) -> dict[str, Any]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM node_executions WHERE run_id = ?", (run_id,))
         rows = await cur.fetchall()
@@ -571,7 +622,7 @@ async def create_asset(
 ) -> dict[str, Any]:
     aid = f"asset_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute(
             """
             INSERT INTO assets (id, project_id, kind, filename, file_path, thumbnail_path, source_node_id, size_bytes, created_at)
@@ -613,7 +664,7 @@ def _format_asset_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def list_assets(project_id: str | None = None) -> list[dict[str, Any]]:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         if project_id:
             cur = await db.execute(
@@ -626,7 +677,7 @@ async def list_assets(project_id: str | None = None) -> list[dict[str, Any]]:
 
 
 async def get_asset(asset_id: str) -> dict[str, Any] | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=False) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM assets WHERE id = ?", (asset_id,))
         row = await cur.fetchone()
@@ -637,7 +688,7 @@ async def delete_asset(asset_id: str) -> dict[str, Any] | None:
     existing = await get_asset(asset_id)
     if not existing:
         return None
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with open_db(write=True) as db:
         await db.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
         await db.commit()
     return existing

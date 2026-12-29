@@ -133,6 +133,17 @@ async def start_run(project_id: str, req: StartRunReq):
     )
 
 
+@router.get("/projects/{project_id}/active-run")
+async def get_project_active_run(project_id: str):
+    run = await db.get_active_run_for_project(project_id)
+    if not run:
+        return {"run": None}
+    # Ensure it's actually live in memory (not orphaned from an older process restart)
+    if run["id"] not in ORCHESTRATOR.active_runs:
+        return {"run": None}
+    return {"run": run}
+
+
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str):
     run = await db.get_run(run_id)

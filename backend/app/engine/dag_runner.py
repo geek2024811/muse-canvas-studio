@@ -22,6 +22,14 @@ from ..media.processor import (
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
 
 
+def _clip_text(val: str | None, limit: int = 500) -> str | None:
+    if not isinstance(val, str):
+        return val
+    if len(val) <= limit:
+        return val
+    return val[:limit] + "... (已截断)"
+
+
 class MockAccountPool:
     """Simulates N Muse accounts with 1 active task per account (identical to muse2api's AccountPoolManager)."""
 
@@ -163,6 +171,9 @@ class WorkflowOrchestrator:
         output: dict[str, Any] | None = None,
         upstream_task_id: str | None = None,
     ) -> None:
+        status_message = _clip_text(status_message, 500)
+        queue_reason = _clip_text(queue_reason, 300)
+        error = _clip_text(error, 500)
         data = node.get("data") or {}
         await db.upsert_node_execution(
             run_id=ctx.run_id,
@@ -213,6 +224,8 @@ class WorkflowOrchestrator:
         )
 
     async def _emit_run(self, ctx: RunContext, **fields: Any) -> None:
+        if "active_message" in fields:
+            fields["active_message"] = _clip_text(fields["active_message"], 400)
         row = await db.update_run(ctx.run_id, **fields)
         if row:
             ctx.broadcast({"type": "run_update", "run": row})
@@ -691,10 +704,17 @@ class WorkflowOrchestrator:
                                     ordered_imgs.append(p)
                             ref_urls = [file_to_data_url(p) for p in ordered_imgs[:6]]
 
+                            last_img_sig = ""
+
                             async def on_img_poll(tinfo: dict[str, Any]) -> None:
+                                nonlocal last_img_sig
                                 prog = int(tinfo.get("progress") or 20)
                                 acc_i = tinfo.get("account")
                                 acc_n = tinfo.get("account_label") or account_labels.get(acc_i or "", acc_i)
+                                sig = f"{tinfo.get('status')}|{prog}|{acc_i}"
+                                if sig == last_img_sig:
+                                    return
+                                last_img_sig = sig
                                 await self._emit_node(
                                     ctx,
                                     node,
@@ -993,13 +1013,20 @@ class WorkflowOrchestrator:
                         active_message=f"正在调用 muse2api 生成 {title}...",
                     )
 
+                    last_vid_sig = ""
+
                     async def on_video_poll(tinfo: dict[str, Any]) -> None:
+                        nonlocal last_vid_sig
                         st = tinfo.get("status")
                         acc_id = tinfo.get("account")
                         acc_name = tinfo.get("account_label") or account_labels.get(acc_id or "", acc_id)
                         msg = tinfo.get("status_message")
                         q_reason = tinfo.get("queue_reason")
                         prog = int(tinfo.get("progress") or 15)
+                        sig = f"{st}|{prog}|{acc_id}|{msg}|{q_reason}"
+                        if sig == last_vid_sig:
+                            return
+                        last_vid_sig = sig
                         if st == "queued":
                             await self._emit_node(
                                 ctx,

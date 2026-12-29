@@ -70,7 +70,10 @@ def _run_ffmpeg_sync(args: list[str], capture_stderr: bool = True) -> tuple[int,
         text=True,
         timeout=240,
     )
-    return proc.returncode, (proc.stderr or "").strip()
+    err = (proc.stderr or "").strip()
+    if len(err) > 600:
+        err = "...(日志过长已截断)\n" + err[-600:]
+    return proc.returncode, err
 
 
 def probe_video_duration_ms(video_path: Path) -> int:

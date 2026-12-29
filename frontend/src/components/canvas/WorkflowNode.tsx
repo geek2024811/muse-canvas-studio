@@ -358,8 +358,8 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
           )}
 
           {isActive && (
-            <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#1D4ED8]">
-              {data.queueReason || data.statusMessage || 'Muse 正在生成候选参考图...'}
+            <div className="max-h-28 overflow-y-auto break-words rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#1D4ED8]">
+              {(data.queueReason || data.statusMessage || 'Muse 正在生成候选参考图...').slice(0, 260)}
             </div>
           )}
 
@@ -391,7 +391,7 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
             </div>
           ) : (
             <div
-              className={`min-h-[86px] rounded-xl border px-3 py-2.5 text-[13px] leading-[1.6] ${
+              className={`max-h-36 min-h-[86px] overflow-y-auto break-words rounded-xl border px-3 py-2.5 text-[13px] leading-[1.6] ${
                 isActive
                   ? 'border-[#DBEAFE] bg-[#EFF6FF] text-[#1D4ED8]'
                   : isFailed
@@ -399,11 +399,12 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
                     : 'border-slate-100 bg-slate-50/90 text-slate-500'
               }`}
             >
-              {isFailed
+              {(isFailed
                 ? data.error || '视频生成失败'
                 : data.status === 'queued'
                   ? data.queueReason || '等待空闲账号（同账号有前序任务正在生成中）'
-                  : data.statusMessage || data.prompt || '等待上游参考图锁定后生成短视频...'}
+                  : data.statusMessage || data.prompt || '等待上游参考图锁定后生成短视频...'
+              ).slice(0, 320)}
               {data.status === 'running' && typeof data.progress === 'number' && data.progress > 0 && (
                 <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-100">
                   <div
@@ -489,8 +490,8 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
       )}
 
       {isFailed && data.kind !== 'video' && data.error && (
-        <div className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[12px] text-rose-600 line-clamp-2">
-          {data.error}
+        <div className="mt-2 max-h-24 overflow-y-auto break-words rounded-lg bg-rose-50 px-2.5 py-1.5 text-[12px] text-rose-600 line-clamp-3">
+          {data.error.slice(0, 260)}
         </div>
       )}
 

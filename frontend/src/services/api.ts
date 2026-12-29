@@ -74,6 +74,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getRun: (runId: string) => request<{ run: WorkflowRunState; nodes: Record<string, any> }>(`/runs/${runId}`),
+  getActiveRun: (projectId: string) =>
+    request<{ run: WorkflowRunState | null }>(`/projects/${projectId}/active-run`),
   stopRun: (runId: string) =>
     request<{ ok: boolean }>(`/runs/${runId}/stop`, { method: 'POST' }),
   approvePickNode: (runId: string, nodeId: string, selectedCandidateId: string) =>

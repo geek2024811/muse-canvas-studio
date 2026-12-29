@@ -82,11 +82,11 @@ export function TasksPage() {
                         {t.account_label || t.account_id || '自动池轮转'}
                       </td>
                       <td className="max-w-xs px-4 py-3.5 text-[13px] text-slate-600">
-                        <div className="truncate" title={t.error || t.queue_reason || t.status_message || ''}>
+                        <div className="truncate" title={(t.error || t.queue_reason || t.status_message || '').slice(0, 240)}>
                           {t.error ? (
-                            <span className="text-rose-600">{t.error}</span>
+                            <span className="text-rose-600">{t.error.slice(0, 180)}</span>
                           ) : (
-                            t.queue_reason || t.status_message || '—'
+                            (t.queue_reason || t.status_message || '—').slice(0, 180)
                           )}
                         </div>
                       </td>

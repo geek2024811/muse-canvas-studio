@@ -114,6 +114,7 @@ interface AppState {
   locateNode: (nodeId: string) => void;
 
   // Run control
+  attachToRun: (run: WorkflowRunState) => void;
   startWorkflowRun: (targetNodeId?: string | null) => Promise<void>;
   stopWorkflowRun: () => Promise<void>;
   approvePick: (nodeId: string, candidateId: string) => Promise<void>;
@@ -209,6 +210,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           past: [],
           future: [],
         });
+        try {
+          const active = await api.getActiveRun(first.id);
+          if (active.run) get().attachToRun(active.run);
+        } catch {
+          // ignore
+        }
       } else {
         await get().createNewProject('street_dance', `30s 竖屏街舞工作流 ${nowShortStamp()}`);
       }
@@ -280,6 +287,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         past: [],
         future: [],
       });
+      try {
+        const active = await api.getActiveRun(proj.id);
+        if (active.run) get().attachToRun(active.run);
+      } catch {
+        // ignore
+      }
     } catch (err: any) {
       get().pushToast(`打开项目失败：${err?.message}`, 'error');
     }
@@ -726,6 +739,70 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  attachToRun: (run) => {
+    const oldEs = get().eventSource;
+    if (oldEs) oldEs.close();
+    set({ activeRun: run });
+    const es = api.subscribeRunEvents(
+      run.id,
+      (ev) => {
+        if (ev.type === 'run_update' && ev.run) {
+          set({ activeRun: ev.run });
+          if (['completed', 'failed', 'cancelled'].includes(ev.run.status)) {
+            es.close();
+            set({ eventSource: null });
+            get().refreshAssets();
+            get().refreshTasks();
+            if (ev.run.status === 'completed') {
+              get().pushToast('工作流执行完成，成品已就绪', 'success');
+            } else if (ev.run.status === 'cancelled') {
+              get().pushToast('已停止工作流运行', 'info');
+            } else if (ev.run.status === 'failed') {
+              get().pushToast('工作流中有节点执行失败，请查看节点详情', 'error');
+            }
+          }
+        } else if (ev.type === 'node_update' && ev.node_id) {
+          const patch: Partial<WorkflowNodeData> = {
+            status: ev.status,
+            progress: ev.progress,
+            statusMessage: ev.status_message,
+            queueReason: ev.queue_reason,
+            accountLabel: ev.account_label || undefined,
+            error: ev.error || undefined,
+          };
+          if (ev.output) {
+            if (ev.output.preview_url) patch.previewUrl = ev.output.preview_url;
+            if (ev.output.candidates) patch.candidates = ev.output.candidates;
+            if (ev.output.selected_candidate_id)
+              patch.selectedCandidateId = ev.output.selected_candidate_id;
+            if (ev.output.text) patch.outputText = ev.output.text;
+            if (ev.output.video_url) patch.outputVideoUrl = ev.output.video_url;
+            if (ev.output.export_video_url) patch.exportVideoUrl = ev.output.export_video_url;
+            if (ev.output.export_zip_url) patch.exportZipUrl = ev.output.export_zip_url;
+            if (ev.output.space_html) patch.spaceHtml = ev.output.space_html;
+            if (ev.output.shots) patch.shots = ev.output.shots;
+            if (ev.output.extracted_audio_url) patch.extractedAudioUrl = ev.output.extracted_audio_url;
+            if (ev.output.detected_aspect_ratio) patch.detectedAspectRatio = ev.output.detected_aspect_ratio;
+            if (ev.output.total_duration_ms) patch.totalDurationMs = ev.output.total_duration_ms;
+            if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
+          }
+          set((s) => ({
+            nodes: s.nodes.map((n) =>
+              n.id === ev.node_id ? { ...n, data: { ...n.data, ...patch } } : n,
+            ),
+          }));
+          if (ev.status === 'waiting_approval') {
+            set({ pickModalNodeId: ev.node_id });
+            get().pushToast('候选图已生成，请在「选图确认」节点锁定版本以放行下游', 'info');
+          }
+          get().refreshTasks();
+        }
+      },
+      () => {},
+    );
+    set({ eventSource: es });
+  },
+
   startWorkflowRun: async (targetNodeId = null) => {
     const { currentProjectId, nodes, edges, poolConfig, eventSource } = get();
     if (!currentProjectId) return;
@@ -765,68 +842,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         target_node_id: targetNodeId,
         graph_json: { nodes: stripRuntimeFromNodes(nodes), edges },
       });
-      set({ activeRun: run });
-
-      const es = api.subscribeRunEvents(
-        run.id,
-        (ev) => {
-          if (ev.type === 'run_update' && ev.run) {
-            set({ activeRun: ev.run });
-            if (['completed', 'failed', 'cancelled'].includes(ev.run.status)) {
-              es.close();
-              set({ eventSource: null });
-              get().refreshAssets();
-              get().refreshTasks();
-              if (ev.run.status === 'completed') {
-                get().pushToast('工作流执行完成，成品已就绪', 'success');
-              } else if (ev.run.status === 'cancelled') {
-                get().pushToast('已停止工作流运行', 'info');
-              } else if (ev.run.status === 'failed') {
-                get().pushToast('工作流中有节点执行失败，请查看节点详情', 'error');
-              }
-            }
-          } else if (ev.type === 'node_update' && ev.node_id) {
-            const patch: Partial<WorkflowNodeData> = {
-              status: ev.status,
-              progress: ev.progress,
-              statusMessage: ev.status_message,
-              queueReason: ev.queue_reason,
-              accountLabel: ev.account_label || undefined,
-              error: ev.error || undefined,
-            };
-            if (ev.output) {
-              if (ev.output.preview_url) patch.previewUrl = ev.output.preview_url;
-              if (ev.output.candidates) patch.candidates = ev.output.candidates;
-              if (ev.output.selected_candidate_id)
-                patch.selectedCandidateId = ev.output.selected_candidate_id;
-              if (ev.output.text) patch.outputText = ev.output.text;
-              if (ev.output.video_url) patch.outputVideoUrl = ev.output.video_url;
-              if (ev.output.export_video_url) patch.exportVideoUrl = ev.output.export_video_url;
-              if (ev.output.export_zip_url) patch.exportZipUrl = ev.output.export_zip_url;
-              if (ev.output.space_html) patch.spaceHtml = ev.output.space_html;
-              if (ev.output.shots) patch.shots = ev.output.shots;
-              if (ev.output.extracted_audio_url) patch.extractedAudioUrl = ev.output.extracted_audio_url;
-              if (ev.output.detected_aspect_ratio) patch.detectedAspectRatio = ev.output.detected_aspect_ratio;
-              if (ev.output.total_duration_ms) patch.totalDurationMs = ev.output.total_duration_ms;
-              if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
-            }
-            set((s) => ({
-              nodes: s.nodes.map((n) =>
-                n.id === ev.node_id ? { ...n, data: { ...n.data, ...patch } } : n,
-              ),
-            }));
-            if (ev.status === 'waiting_approval') {
-              set({ pickModalNodeId: ev.node_id });
-              get().pushToast('候选图已生成，请在「选图确认」节点锁定版本以放行下游', 'info');
-            }
-            get().refreshTasks();
-          }
-        },
-        () => {
-          // SSE closed or interrupted
-        },
-      );
-      set({ eventSource: es });
+      get().attachToRun(run);
     } catch (err: any) {
       get().pushToast(`启动运行失败：${err?.message}`, 'error');
     }
