@@ -694,3 +694,44 @@ async def delete_asset(asset_id: str) -> dict[str, Any] | None:
         await db.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
         await db.commit()
     return existing
+
+
+async def prune_node_temp_assets(project_id: str, source_node_id: str) -> list[str]:
+    """Delete previous intermediate split/keyframe/audio assets for the same node before regenerating."""
+    removed_paths: list[str] = []
+    async with open_db(write=True) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            """
+            SELECT id, filename, file_path FROM assets
+            WHERE project_id = ? AND source_node_id = ?
+              AND (filename LIKE 'split_%' OR filename LIKE 'keyframe_%' OR filename LIKE 'audio_%')
+            """,
+            (project_id, source_node_id),
+        )
+        rows = await cur.fetchall()
+        for r in rows:
+            if r["file_path"]:
+                removed_paths.append(r["file_path"])
+            await db.execute("DELETE FROM assets WHERE id = ?", (r["id"],))
+        await db.commit()
+    return removed_paths
+
+
+async def cleanup_assets(scope: str = "temp") -> list[dict[str, Any]]:
+    """Batch remove temporary/mock assets ('temp') or all generated assets while preserving user uploads ('generated')."""
+    if scope == "generated":
+        where = "filename NOT LIKE 'up_%'"
+    else:
+        where = (
+            "filename LIKE 'split_%' OR filename LIKE 'keyframe_%' "
+            "OR filename LIKE 'audio_%' OR filename LIKE 'mock_%'"
+        )
+    async with open_db(write=True) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(f"SELECT * FROM assets WHERE {where}")
+        rows = [dict(r) for r in await cur.fetchall()]
+        if rows:
+            await db.execute(f"DELETE FROM assets WHERE {where}")
+            await db.commit()
+    return rows

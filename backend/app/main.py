@@ -47,4 +47,7 @@ if FRONTEND_DIST_DIR.is_dir():
         candidate = FRONTEND_DIST_DIR / full_path
         if full_path and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST_DIR / "index.html")
+        return FileResponse(
+            FRONTEND_DIST_DIR / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )

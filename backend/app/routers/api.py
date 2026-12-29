@@ -389,6 +389,32 @@ async def upload_asset(
     return created
 
 
+class CleanupAssetsReq(BaseModel):
+    scope: str = "temp"  # 'temp' (split/keyframe/audio/mock) or 'generated' (all except user uploads up_*)
+
+
+@router.post("/assets/cleanup")
+async def cleanup_assets_endpoint(req: CleanupAssetsReq):
+    scope = req.scope if req.scope in ("temp", "generated") else "temp"
+    removed = await db.cleanup_assets(scope)
+    freed_bytes = 0
+    for item in removed:
+        freed_bytes += int(item.get("size_bytes") or 0)
+        fp = item.get("file_path")
+        if fp:
+            try:
+                Path(fp).unlink(missing_ok=True)
+            except Exception:
+                pass
+        tp = item.get("thumbnail_path")
+        if tp:
+            try:
+                (ASSETS_DIR / tp).unlink(missing_ok=True)
+            except Exception:
+                pass
+    return {"ok": True, "deleted_count": len(removed), "freed_bytes": freed_bytes, "scope": scope}
+
+
 @router.delete("/assets/{asset_id}")
 async def delete_asset(asset_id: str):
     removed = await db.delete_asset(asset_id)

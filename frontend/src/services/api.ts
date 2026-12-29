@@ -167,6 +167,11 @@ export const api = {
   },
   deleteAsset: (id: string) =>
     request<{ ok: boolean }>(`/assets/${id}`, { method: 'DELETE' }),
+  cleanupAssets: (scope: 'temp' | 'generated' = 'temp') =>
+    request<{ ok: boolean; deleted_count: number; freed_bytes: number; scope: string }>('/assets/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    }),
 
   // Tasks
   listTasks: (limit = 100) => request<{ tasks: TaskRecord[] }>(`/tasks?limit=${limit}`),

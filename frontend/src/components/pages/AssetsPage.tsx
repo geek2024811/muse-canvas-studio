@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Download, Film, Image as ImageIcon, Plus, Trash2, Upload } from 'lucide-react';
+import { Download, Film, Image as ImageIcon, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 
@@ -7,6 +7,15 @@ function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isIntermediateAsset(filename: string) {
+  return (
+    filename.startsWith('split_') ||
+    filename.startsWith('keyframe_') ||
+    filename.startsWith('audio_') ||
+    filename.startsWith('mock_')
+  );
 }
 
 export function AssetsPage() {
@@ -19,10 +28,34 @@ export function AssetsPage() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'export'>('all');
+  const [showIntermediate, setShowIntermediate] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [pageDragOver, setPageDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const filtered = assets.filter((a) => (filter === 'all' ? true : a.kind === filter));
+  const intermediateCount = assets.filter((a) => isIntermediateAsset(a.filename)).length;
+  const filtered = assets.filter((a) => {
+    if (!showIntermediate && isIntermediateAsset(a.filename)) return false;
+    return filter === 'all' ? true : a.kind === filter;
+  });
+
+  const handleCleanup = async (scope: 'temp' | 'generated') => {
+    setCleaning(true);
+    try {
+      const res = await api.cleanupAssets(scope);
+      await refreshAssets();
+      pushToast(
+        res.deleted_count > 0
+          ? `已清理 ${res.deleted_count} 个${scope === 'temp' ? '中间/测试' : '生成'}文件，释放 ${formatBytes(res.freed_bytes)}`
+          : '当前没有需要清理的废片素材',
+        'success',
+      );
+    } catch (err: any) {
+      pushToast(`批量清理失败：${err?.message}`, 'error');
+    } finally {
+      setCleaning(false);
+    }
+  };
 
   const onUpload = async (file: File) => {
     try {
@@ -98,6 +131,24 @@ export function AssetsPage() {
             />
             <button
               type="button"
+              disabled={cleaning}
+              onClick={() => handleCleanup('temp')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-[13px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+              title="一键删除拆镜分段、抽帧、音轨和演练测试产生的中间文件（保留你上传的原素材与真实成片）"
+            >
+              <Sparkles className="h-4 w-4" /> 清理中间/测试废片{intermediateCount > 0 ? ` (${intermediateCount})` : ''}
+            </button>
+            <button
+              type="button"
+              disabled={cleaning}
+              onClick={() => handleCleanup('generated')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-[13px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              title="删除所有生成物与废片，仅保留你本地上传的原始素材"
+            >
+              <Trash2 className="h-4 w-4" /> 清空废片(留原素材)
+            </button>
+            <button
+              type="button"
               onClick={() => fileRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-blue-700"
             >
@@ -105,6 +156,21 @@ export function AssetsPage() {
             </button>
           </div>
         </div>
+
+        {intermediateCount > 0 && (
+          <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-[13px] text-slate-600">
+            <span>
+              当前已默认折叠 <strong>{intermediateCount}</strong> 个拆镜中间/演练文件，只展示你的上传原素材与成片。
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowIntermediate((v) => !v)}
+              className="font-semibold text-blue-600 hover:underline"
+            >
+              {showIntermediate ? '隐藏中间文件' : '显示中间文件'}
+            </button>
+          </div>
+        )}
 
         {filtered.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white py-16 text-center text-sm text-slate-400">
@@ -117,11 +183,11 @@ export function AssetsPage() {
                 key={item.id}
                 className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs transition hover:shadow-md"
               >
-                <div className="relative h-48 bg-slate-900">
+                <div className="relative flex h-52 items-center justify-center bg-slate-950">
                   {item.kind === 'video' || (item.kind === 'export' && item.filename.endsWith('.mp4')) ? (
-                    <video src={item.url} className="h-full w-full object-cover" controls muted playsInline />
+                    <video src={item.url} className="h-full w-full object-contain" controls muted playsInline />
                   ) : item.kind === 'image' ? (
-                    <img src={item.url} alt={item.filename} className="h-full w-full object-cover" />
+                    <img src={item.url} alt={item.filename} className="h-full w-full object-contain" />
                   ) : (
                     <div className="flex h-full items-center justify-center text-sm text-slate-300">
                       {item.filename}

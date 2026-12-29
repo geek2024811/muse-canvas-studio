@@ -538,6 +538,14 @@ class WorkflowOrchestrator:
                     else:
                         raise RuntimeError("请先在上游「参考图 / 素材」节点上传一个原爆款视频（MP4/MOV）")
 
+                # Prune previous intermediate split/keyframe/audio files for this node so reruns never pile up junk
+                old_temp_paths = await db.prune_node_temp_assets(ctx.project_id, nid)
+                for old_p in old_temp_paths:
+                    try:
+                        Path(old_p).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
                 split_res = await split_video_into_shots(
                     video_path=src_video,
                     mode=split_mode,
