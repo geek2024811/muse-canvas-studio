@@ -90,31 +90,31 @@ export function TopBar() {
               : `已保存 v${projectVersion}`}
         </span>
 
-        {/* Mode & Multi-Account quick toggle */}
-        <div className="ml-1 hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200/80 bg-slate-50 p-0.5 xl:flex">
+        {/* Mode & Multi-Account quick toggle (always visible so users never mistake mock for real) */}
+        <div className="ml-1 flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200/80 bg-slate-50 p-0.5">
           <button
             type="button"
             onClick={() => switchRunMode('mock', 1)}
-            className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-[12.5px] font-medium transition ${
+            className={`whitespace-nowrap rounded-lg px-2 py-1 text-[12px] font-medium transition ${
               mode === 'mock' && mockCount === 1
-                ? 'bg-white text-blue-600 shadow-xs'
+                ? 'bg-amber-100 text-amber-800 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
             }`}
-            title="0配额演练：模拟单号排队效果（同参考截图）"
+            title="0配额演练：模拟单号排队效果（不出真实 AI 成片）"
           >
-            演练·1号排队
+            演练·1号
           </button>
           <button
             type="button"
             onClick={() => switchRunMode('mock', 3)}
-            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[12.5px] font-medium transition ${
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[12px] font-medium transition ${
               mode === 'mock' && mockCount >= 3
-                ? 'bg-white text-emerald-600 shadow-xs'
+                ? 'bg-amber-100 text-amber-800 shadow-xs'
                 : 'text-slate-500 hover:text-slate-800'
             }`}
-            title="0配额演练：模拟 3 账号并行提速出片"
+            title="0配额演练：模拟 3 账号并行（不出真实 AI 成片）"
           >
-            <Zap className="h-3.5 w-3.5 shrink-0" /> 演练·3号并行
+            <Zap className="h-3 w-3 shrink-0" /> 演练·3号
           </button>
           <button
             type="button"
@@ -125,12 +125,12 @@ export function TopBar() {
                 switchRunMode('muse2api');
               }
             }}
-            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[12.5px] font-medium transition ${
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
               mode === 'muse2api'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
-            title="切换为真实 muse2api 多账号池（未连接时跳转能力池配置）"
+            title="切换为真实 muse2api 多账号池（真实出片）"
           >
             <Users className="h-3.5 w-3.5 shrink-0" />
             {poolConfig?.muse2api_connected ? `真实 Muse (${realCount}号)` : '接入真实 Muse'}

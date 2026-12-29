@@ -19,6 +19,7 @@ export function AssetsPage() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'export'>('all');
+  const [pageDragOver, setPageDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const filtered = assets.filter((a) => (filter === 'all' ? true : a.kind === filter));
@@ -34,7 +35,28 @@ export function AssetsPage() {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F6F8FC] p-6">
+    <div
+      className={`relative flex-1 overflow-y-auto bg-[#F6F8FC] p-6 transition ${
+        pageDragOver ? 'ring-4 ring-inset ring-blue-400 bg-blue-50/40' : ''
+      }`}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setPageDragOver(true);
+        }
+      }}
+      onDragLeave={() => setPageDragOver(false)}
+      onDrop={async (e) => {
+        e.preventDefault();
+        setPageDragOver(false);
+        const files = e.dataTransfer.files;
+        if (!files || files.length === 0) return;
+        for (let i = 0; i < files.length; i++) {
+          await onUpload(files[i]);
+        }
+      }}
+    >
       <div className="mx-auto max-w-6xl space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

@@ -31,6 +31,7 @@ export function NodeInspector() {
 
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -153,10 +154,34 @@ export function NodeInspector() {
               type="button"
               disabled={uploading}
               onClick={() => fileRef.current?.click()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 py-5 text-[13.5px] font-medium text-slate-600 transition hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-700"
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'copy';
+                setDropActive(true);
+              }}
+              onDragLeave={() => setDropActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) handleUpload(file);
+              }}
+              className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed py-6 text-[13.5px] font-medium transition ${
+                dropActive
+                  ? 'border-blue-500 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-700'
+              }`}
             >
-              <Upload className="h-4 w-4" />
-              {uploading ? '上传处理中...' : '点击选择本地图片 / 视频 / 音频'}
+              <Upload className="h-5 w-5" />
+              <span>
+                {uploading
+                  ? '上传处理中...'
+                  : dropActive
+                    ? '松开鼠标立即上传'
+                    : '点击选择 或 直接拖入图片 / 视频 / 音频'}
+              </span>
             </button>
             {data.outputVideoUrl ? (
               <video

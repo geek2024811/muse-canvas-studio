@@ -106,7 +106,7 @@ export function ProjectsPage({ mode }: { mode: 'apps' | 'projects' }) {
                   空白短片画布
                 </div>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
-                  从空白点阵画布开始，自由拖拽左侧 9 类创作节点组合自定义多账号流水线
+                  从空白点阵画布开始，自由拖拽左侧 10 类创作节点或直接把本地图片/视频拖入画布组合流水线
                 </p>
               </button>
             </div>

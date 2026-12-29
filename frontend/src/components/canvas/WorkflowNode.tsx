@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 import {
   CheckCircle2,
@@ -10,7 +10,9 @@ import {
   AlertCircle,
   Clock,
   Cpu,
+  Upload,
 } from 'lucide-react';
+import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import type { WorkflowNodeData } from '../../types/workflow';
 import { useAppStore } from '../../stores/appStore';
@@ -77,7 +79,59 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
   const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
   const selectNode = useAppStore((s) => s.selectNode);
   const expandSplitShots = useAppStore((s) => s.expandSplitShots);
+  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const currentProjectId = useAppStore((s) => s.currentProjectId);
+  const refreshAssets = useAppStore((s) => s.refreshAssets);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [dragOverFile, setDragOverFile] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const spec = NODE_CATALOG_MAP[data.kind] || NODE_CATALOG_MAP.text;
+
+  const isAssetNode = data.kind === 'asset';
+
+  const handleCardDragOver = (e: React.DragEvent) => {
+    if (!isAssetNode) return;
+    if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!dragOverFile) setDragOverFile(true);
+    }
+  };
+
+  const handleCardDragLeave = (e: React.DragEvent) => {
+    if (!isAssetNode) return;
+    e.stopPropagation();
+    setDragOverFile(false);
+  };
+
+  const handleCardDrop = async (e: React.DragEvent) => {
+    if (!isAssetNode) return;
+    const files = e.dataTransfer.files;
+    if (!files || files.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverFile(false);
+    const file = files[0];
+    setUploadingFile(true);
+    try {
+      const uploaded = await api.uploadAsset(file, currentProjectId || undefined, id);
+      updateNodeData(id, {
+        previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
+        outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+        audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
+        assetId: uploaded.id,
+        status: 'completed',
+        statusMessage: `已拖入素材：${uploaded.filename}`,
+      });
+      await refreshAssets();
+      pushToast(`已拖入上传「${file.name}」`, 'success');
+    } catch (err: any) {
+      pushToast(`拖拽上传失败：${err?.message}`, 'error');
+    } finally {
+      setUploadingFile(false);
+    }
+  };
 
   const isCompleted = data.status === 'completed';
   const isActive = data.status === 'running' || data.status === 'queued';
@@ -116,9 +170,27 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
 
   return (
     <div
-      className={`w-[288px] rounded-2xl border bg-white p-3.5 transition-all duration-200 ${cardBorder}`}
+      className={`relative w-[288px] rounded-2xl border bg-white p-3.5 transition-all duration-200 ${
+        dragOverFile
+          ? 'border-blue-500 ring-4 ring-blue-200 bg-blue-50/40'
+          : cardBorder
+      }`}
       onDoubleClick={() => selectNode(id, true)}
+      onDragOver={handleCardDragOver}
+      onDragLeave={handleCardDragLeave}
+      onDrop={handleCardDrop}
     >
+      {dragOverFile && isAssetNode && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 text-blue-700 backdrop-blur-[1px]">
+          <Upload className="mb-1.5 h-6 w-6" />
+          <span className="text-[13px] font-bold">松开鼠标上传替换素材</span>
+        </div>
+      )}
+      {uploadingFile && isAssetNode && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-2xl bg-white/85 text-[13px] font-semibold text-blue-600">
+          <Loader2 className="h-4 w-4 animate-spin" /> 上传处理中...
+        </div>
+      )}
       {showTargetHandle && (
         <Handle type="target" position={Position.Left} className={handleColor} />
       )}
@@ -267,8 +339,8 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
               )}
             </div>
           ) : (
-            <div className="flex h-[96px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-[13px] text-slate-400">
-              {data.kind === 'asset' ? '点击右侧上传参考图/视频' : '等待上游或生成预览图'}
+            <div className="flex h-[96px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 text-center text-[12.5px] text-slate-400">
+              {data.kind === 'asset' ? '直接把图片/视频拖到此卡片，或点右侧上传' : '等待上游或生成预览图'}
             </div>
           )}
 

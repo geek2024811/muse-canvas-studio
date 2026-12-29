@@ -168,6 +168,7 @@ async def prepare_video_ref_data_url(
             "-preset", "fast",
             "-crf", "24",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             *(["-an"] if strip_audio else ["-c:a", "aac", "-b:a", "128k"]),
             str(tmp_path),
         ]
@@ -281,6 +282,7 @@ async def split_video_into_shots(
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             *(["-an"] if strip_audio else ["-c:a", "aac", "-ar", "48000", "-ac", "2"]),
             str(clip_path),
         ]
@@ -418,17 +420,31 @@ async def generate_mock_video(
     tones = [440, 523, 659, 587]
     freq = tones[(shot_index - 1) % len(tones)]
 
+    tmp_small_img: Path | None = None
     if ref_image_path and ref_image_path.is_file():
-        vf = (
-            f"scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},"
-            f"hue=h='t*{18 * shot_index}':s=1.08,"
-            f"format=yuv420p"
-        )
+        # Pre-resize large uploaded PNG/JPG with Pillow so FFmpeg encodes in <0.5s instead of stalling on 4K PNGs
+        try:
+            tmp_small_img = ASSETS_DIR / f"_tmp_mock_{uuid.uuid4().hex[:8]}.jpg"
+            with Image.open(ref_image_path) as im:
+                rgb = im.convert("RGB")
+                src_w, src_h = rgb.size
+                scale = max(w / max(1, src_w), h / max(1, src_h))
+                nw, nh = max(w, int(round(src_w * scale))), max(h, int(round(src_h * scale)))
+                rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+                left, top = (nw - w) // 2, (nh - h) // 2
+                rgb = rgb.crop((left, top, left + w, top + h))
+                rgb.save(tmp_small_img, format="JPEG", quality=88)
+        except Exception:
+            tmp_small_img = None
+
+    img_input = tmp_small_img if (tmp_small_img and tmp_small_img.is_file()) else ref_image_path
+    if img_input and img_input.is_file():
+        vf = f"hue=h='t*{18 * shot_index}':s=1.08,format=yuv420p"
         args = [
+            "-framerate", "24",
             "-loop", "1",
             "-t", str(clip_seconds),
-            "-i", str(ref_image_path),
+            "-i", str(img_input),
             "-f", "lavfi",
             "-t", str(clip_seconds),
             "-i", f"sine=frequency={freq}:sample_rate=48000",
@@ -438,6 +454,7 @@ async def generate_mock_video(
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-c:a", "aac",
             "-shortest",
             str(out_path),
@@ -456,12 +473,17 @@ async def generate_mock_video(
             "-c:v", "libx264",
             "-preset", "ultrafast",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-c:a", "aac",
             "-shortest",
             str(out_path),
         ]
 
-    code, err = await asyncio.to_thread(_run_ffmpeg_sync, args, False)
+    try:
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args, False)
+    finally:
+        if tmp_small_img and tmp_small_img.is_file():
+            tmp_small_img.unlink(missing_ok=True)
     if code != 0 or not out_path.is_file():
         raise RuntimeError(f"FFmpeg 生成演示视频失败: {err}")
     return filename, out_path, out_path.stat().st_size

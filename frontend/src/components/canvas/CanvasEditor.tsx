@@ -18,6 +18,7 @@ import {
   Upload,
   Sparkles,
 } from 'lucide-react';
+import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import { useAppStore } from '../../stores/appStore';
 import type { NodeKind, WorkflowNodeData } from '../../types/workflow';
@@ -45,6 +46,10 @@ function CanvasInner() {
   const onConnect = useAppStore((s) => s.onConnect);
   const selectNode = useAppStore((s) => s.selectNode);
   const addNode = useAppStore((s) => s.addNode);
+  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const currentProjectId = useAppStore((s) => s.currentProjectId);
+  const refreshAssets = useAppStore((s) => s.refreshAssets);
+  const pushToast = useAppStore((s) => s.pushToast);
   const setZoomPercent = useAppStore((s) => s.setZoomPercent);
   const locateNode = useAppStore((s) => s.locateNode);
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
@@ -123,12 +128,48 @@ function CanvasInner() {
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
+    const isFile = Array.from(event.dataTransfer.types || []).includes('Files');
+    event.dataTransfer.dropEffect = isFile ? 'copy' : 'move';
   }, []);
 
   const onDrop = useCallback(
-    (event: React.DragEvent) => {
+    async (event: React.DragEvent) => {
       event.preventDefault();
+      // Support dropping local files directly onto the canvas to auto-create Asset nodes!
+      const files = event.dataTransfer.files;
+      if (files && files.length > 0) {
+        const basePos = screenToFlowPosition({
+          x: event.clientX,
+          y: event.clientY,
+        });
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          const nid = addNode('asset', { x: basePos.x + i * 40, y: basePos.y + i * 40 });
+          updateNodeData(nid, {
+            title: file.name.replace(/\.[^.]+$/, '').slice(0, 22) || '本地素材',
+            status: 'running',
+            statusMessage: `正在上传 ${file.name}...`,
+          });
+          try {
+            const uploaded = await api.uploadAsset(file, currentProjectId || undefined, nid);
+            updateNodeData(nid, {
+              previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
+              outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+              audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
+              assetId: uploaded.id,
+              status: 'completed',
+              statusMessage: `已拖入素材：${uploaded.filename}`,
+            });
+            await refreshAssets();
+            pushToast(`已拖入画布并上传「${file.name}」`, 'success');
+          } catch (err: any) {
+            updateNodeData(nid, { status: 'failed', error: err?.message || '上传失败' });
+            pushToast(`上传「${file.name}」失败：${err?.message}`, 'error');
+          }
+        }
+        return;
+      }
+
       const kind = event.dataTransfer.getData('application/muse-node-kind') as NodeKind;
       if (!kind || !NODE_CATALOG_MAP[kind]) return;
       const position = screenToFlowPosition({
@@ -137,7 +178,7 @@ function CanvasInner() {
       });
       addNode(kind, position);
     },
-    [screenToFlowPosition, addNode],
+    [screenToFlowPosition, addNode, updateNodeData, currentProjectId, refreshAssets, pushToast],
   );
 
   const isRunningOrPaused =
