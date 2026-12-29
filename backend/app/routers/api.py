@@ -20,6 +20,7 @@ from ..engine.prompt_matcher import generate_auto_remake_prompt
 from ..media.processor import (
     extract_portrait_headshot,
     extract_video_thumbnail,
+    file_to_data_url,
     probe_media_metadata,
     resolve_local_media_path,
 )
@@ -504,6 +505,74 @@ async def cleanup_assets_endpoint(req: CleanupAssetsReq):
             except Exception:
                 pass
     return {"ok": True, "deleted_count": len(removed), "freed_bytes": freed_bytes, "scope": scope}
+
+
+class EnhancePortraitReq(BaseModel):
+    aspect_ratio: str = "9:16"
+    account_id: str | None = None
+
+
+@router.post("/assets/{asset_id}/enhance-portrait")
+async def enhance_asset_portrait_with_muse(asset_id: str, req: EnhancePortraitReq):
+    """Send an imperfect/landscape/side/blurry photo to Muse Image 2.0 to generate a clean vertical front-facing studio anchor portrait."""
+    existing = await db.get_asset(asset_id)
+    if not existing or not existing.get("file_path"):
+        raise HTTPException(404, "未找到该素材文件")
+    src_path = Path(existing["file_path"])
+    if not src_path.is_file():
+        raise HTTPException(404, "素材文件已不存在")
+    if existing.get("kind") != "image":
+        raise HTTPException(400, "仅支持对图片素材进行 AI 定妆精修")
+
+    pool_cfg = await db.get_pool_settings()
+    if pool_cfg.get("mode") == "mock":
+        fname, out_path, size_bytes, meta = await asyncio.to_thread(extract_portrait_headshot, src_path)
+        created = await db.create_asset(
+            kind="image",
+            filename=fname,
+            file_path=str(out_path),
+            size_bytes=size_bytes,
+            project_id=existing.get("project_id"),
+            source_node_id=existing.get("source_node_id"),
+        )
+        created.update(meta)
+        created["enhanced_by"] = "mock_crop"
+        return created
+
+    client = Muse2ApiClient(
+        pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
+        pool_cfg.get("muse2api_api_key", ""),
+    )
+    ref_url = file_to_data_url(src_path, max_bytes=2_500_000)
+    prompt = (
+        "基于 @Image1 中的人物，生成一张用于视频换角参考的高清竖屏正面肩部以上半身定妆特写照。"
+        "严格保持 @Image1 人物的真实五官脸型、眼神神态、发型与所穿服装的款式颜色不变；"
+        "将构图调整为正面平视近景特写（头部与肩部占画面主体），自然柔和均匀打光，五官清晰锐利，干净简洁虚化背景，"
+        "彻底去除任何遮挡物、杂乱背景、文字水印与拼图边框。"
+    )
+    try:
+        fname, out_path, size_bytes, acc_id = await client.generate_image_async(
+            prompt=prompt,
+            aspect_ratio=req.aspect_ratio or "9:16",
+            ref_data_urls=[ref_url],
+            model="muse-image-2.0",
+            account_id=req.account_id,
+        )
+    except Muse2ApiError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+    meta = await asyncio.to_thread(probe_media_metadata, out_path, "image")
+    created = await db.create_asset(
+        kind="image",
+        filename=fname,
+        file_path=str(out_path),
+        size_bytes=size_bytes,
+        project_id=existing.get("project_id"),
+        source_node_id=existing.get("source_node_id"),
+    )
+    created.update(meta)
+    created["enhanced_by"] = f"muse-image-2.0 ({acc_id or 'auto'})"
+    return created
 
 
 @router.post("/assets/{asset_id}/extract-headshot")

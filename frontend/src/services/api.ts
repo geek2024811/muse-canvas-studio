@@ -176,8 +176,13 @@ export const api = {
   deleteAsset: (id: string) =>
     request<{ ok: boolean }>(`/assets/${id}`, { method: 'DELETE' }),
   extractHeadshot: (assetId: string) =>
-    request<AssetItem & { face_detected?: boolean }>(`/assets/${assetId}/extract-headshot`, {
+    request<AssetItem>(`/assets/${assetId}/extract-headshot`, {
       method: 'POST',
+    }),
+  enhancePortraitWithMuse: (assetId: string, aspectRatio = '9:16') =>
+    request<AssetItem & { enhanced_by?: string }>(`/assets/${assetId}/enhance-portrait`, {
+      method: 'POST',
+      body: JSON.stringify({ aspect_ratio: aspectRatio }),
     }),
   cleanupAssets: (scope: 'temp' | 'generated' = 'temp') =>
     request<{ ok: boolean; deleted_count: number; freed_bytes: number; scope: string }>('/assets/cleanup', {

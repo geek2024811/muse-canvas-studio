@@ -134,12 +134,20 @@ async def generate_auto_remake_prompt(
         if not cleaned or len(cleaned) < 20:
             return {"prompt": fallback, "auto_matched": False, "source": "empty_reply_fallback"}
 
-        if is_route1_edit and "@Video1" not in cleaned:
-            cleaned = f"@Video1 是输入视频。{cleaned}"
-        if is_route1_edit and len(ref_urls) >= 2 and "@Image1" not in cleaned:
-            cleaned = cleaned + " 严格替换为 @Image1 的新主角五官、发型与服装。"
-        if is_route2_repaint and "@Image1" not in cleaned:
-            cleaned = f"@Image1 是原视频分镜首帧，@Image2 是新主角参考照。{cleaned}"
+        if is_route1_edit:
+            m = re.search(r"@Video1", cleaned)
+            if m:
+                cleaned = cleaned[m.start():].strip()
+            else:
+                cleaned = f"@Video1 是输入视频。{cleaned}"
+            if len(ref_urls) >= 2 and "@Image1" not in cleaned:
+                cleaned = cleaned + " 严格替换为 @Image1 的新主角五官、发型与服装。"
+        if is_route2_repaint:
+            m = re.search(r"@Image1", cleaned)
+            if m:
+                cleaned = cleaned[m.start():].strip()
+            else:
+                cleaned = f"@Image1 是原视频分镜首帧，@Image2 是新主角参考照。{cleaned}"
 
         return {
             "prompt": cleaned[:420],

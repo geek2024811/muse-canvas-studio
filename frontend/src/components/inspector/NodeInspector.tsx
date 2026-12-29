@@ -38,6 +38,7 @@ export function NodeInspector() {
   const [dropActive, setDropActive] = useState(false);
   const [matchingPrompt, setMatchingPrompt] = useState(false);
   const [croppingFace, setCroppingFace] = useState(false);
+  const [enhancingPortrait, setEnhancingPortrait] = useState(false);
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -206,43 +207,69 @@ export function NodeInspector() {
                     className="max-h-56 w-full rounded-xl border border-slate-200 bg-slate-950 object-contain"
                   />
                   {data.assetId && (
-                    <button
-                      type="button"
-                      disabled={croppingFace}
-                      onClick={async () => {
-                        setCroppingFace(true);
-                        try {
-                          const hs = await api.extractHeadshot(data.assetId!);
-                          updateNodeData(node.id, {
-                            previewUrl: hs.url,
-                            assetId: hs.id,
-                            detectedAspectRatio: hs.aspect_ratio || '3:4',
-                            statusMessage: hs.face_detected
-                              ? `已自动定位人脸并裁出竖屏特写 (${hs.width}×${hs.height})`
-                              : `已裁出竖屏上半身特写 (${hs.width}×${hs.height})`,
-                          });
-                          await refreshAssets();
-                          pushToast(
-                            hs.face_detected
-                              ? '已无损提取竖屏正脸特写（原图仍保留在素材库）'
-                              : '未检出正脸，已自动按竖屏上半身居中裁切（原图保留在素材库）',
-                            'success',
-                          );
-                        } catch (err: any) {
-                          pushToast(`提取正脸特写失败：${err?.message}`, 'error');
-                        } finally {
-                          setCroppingFace(false);
-                        }
-                      }}
-                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 py-2 text-[13px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-                    >
-                      {croppingFace ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Crop className="h-4 w-4" />
-                      )}
-                      {croppingFace ? '正在定位人脸裁切...' : '一键提取竖屏正脸特写（0 消耗 · 提升换脸相似度）'}
-                    </button>
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={enhancingPortrait || croppingFace}
+                        onClick={async () => {
+                          setEnhancingPortrait(true);
+                          try {
+                            const hs = await api.enhancePortraitWithMuse(data.assetId!, '9:16');
+                            updateNodeData(node.id, {
+                              previewUrl: hs.url,
+                              assetId: hs.id,
+                              detectedAspectRatio: hs.aspect_ratio || '9:16',
+                              statusMessage: `已由 Muse AI 精修为标准竖屏正脸定妆照 (${hs.width || 0}×${hs.height || 0})`,
+                            });
+                            await refreshAssets();
+                            pushToast('Muse AI 已生成高清竖屏标准正脸定妆照（原图仍保留在素材库）', 'success');
+                          } catch (err: any) {
+                            pushToast(`Muse 定妆精修失败：${err?.message}`, 'error');
+                          } finally {
+                            setEnhancingPortrait(false);
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2 text-[13px] font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+                        title="把横屏、侧脸、模糊或构图不佳的照片发给 Muse Image 2.0，精修出一张干净的竖屏正面定妆特写照"
+                      >
+                        {enhancingPortrait ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-4 w-4" />
+                        )}
+                        {enhancingPortrait ? 'Muse 正在精修标准定妆照 (~30s)...' : 'Muse AI 精修竖屏标准正脸照'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={croppingFace || enhancingPortrait}
+                        onClick={async () => {
+                          setCroppingFace(true);
+                          try {
+                            const hs = await api.extractHeadshot(data.assetId!);
+                            updateNodeData(node.id, {
+                              previewUrl: hs.url,
+                              assetId: hs.id,
+                              detectedAspectRatio: hs.aspect_ratio || '3:4',
+                              statusMessage: `已本地居中裁切竖屏特写 (${hs.width}×${hs.height})`,
+                            });
+                            await refreshAssets();
+                            pushToast('已本地无损裁出竖屏特写（0 消耗，原图保留在素材库）', 'success');
+                          } catch (err: any) {
+                            pushToast(`裁切失败：${err?.message}`, 'error');
+                          } finally {
+                            setCroppingFace(false);
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-1.5 text-[12.5px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        {croppingFace ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Crop className="h-3.5 w-3.5" />
+                        )}
+                        {croppingFace ? '裁切中...' : '本地快速居中裁竖屏（0 消耗 · 纯原图像素）'}
+                      </button>
+                    </div>
                   )}
                 </div>
               )
