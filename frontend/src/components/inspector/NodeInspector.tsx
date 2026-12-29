@@ -4,6 +4,7 @@ import {
   Crop,
   Download,
   ExternalLink,
+  FolderOpen,
   Link2,
   Loader2,
   Play,
@@ -31,6 +32,7 @@ export function NodeInspector() {
   const expandSplitShots = useAppStore((s) => s.expandSplitShots);
   const currentProjectId = useAppStore((s) => s.currentProjectId);
   const poolConfig = useAppStore((s) => s.poolConfig);
+  const assets = useAppStore((s) => s.assets);
   const pushToast = useAppStore((s) => s.pushToast);
   const refreshAssets = useAppStore((s) => s.refreshAssets);
 
@@ -42,6 +44,8 @@ export function NodeInspector() {
   const [enhancingPortrait, setEnhancingPortrait] = useState(false);
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [importingLink, setImportingLink] = useState(false);
+  const [showLibraryPicker, setShowLibraryPicker] = useState(false);
+  const [libraryFilter, setLibraryFilter] = useState<'image' | 'video' | 'all'>('image');
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -226,6 +230,132 @@ export function NodeInspector() {
                     : '点击选择 或 直接拖入图片 / 视频 / 音频'}
               </span>
             </button>
+
+            {/* Pick directly from existing Asset Library */}
+            {(() => {
+              const isPortraitNode =
+                (Boolean(data.previewUrl) && !data.outputVideoUrl) ||
+                (!data.outputVideoUrl &&
+                  /(?:定妆|锚点图|主角图|人像|参考图(?!\s*\/\s*素材))/.test(data.title || ''));
+              const cleanLib = assets.filter(
+                (a) =>
+                  (a.kind === 'image' || a.kind === 'video') &&
+                  !a.filename.startsWith('split_') &&
+                  !a.filename.startsWith('keyframe_') &&
+                  !a.filename.startsWith('mock_'),
+              );
+              const visibleLib = cleanLib.filter((a) =>
+                libraryFilter === 'all' ? true : a.kind === libraryFilter,
+              );
+              return (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !showLibraryPicker;
+                      setShowLibraryPicker(next);
+                      if (next) {
+                        setLibraryFilter(isPortraitNode ? 'image' : 'video');
+                        refreshAssets();
+                      }
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-[13px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40 hover:text-blue-700"
+                  >
+                    <FolderOpen className="h-4 w-4 text-blue-600" />
+                    {showLibraryPicker ? '收起素材库选择' : `从素材库直接选择 (${cleanLib.length})`}
+                  </button>
+
+                  {showLibraryPicker && (
+                    <div className="space-y-2.5 rounded-xl border border-blue-200/80 bg-slate-50/80 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold text-slate-600">点击缩略图直接选用</span>
+                        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11.5px]">
+                          {(
+                            [
+                              ['image', '图片'],
+                              ['video', '视频'],
+                              ['all', '全部'],
+                            ] as const
+                          ).map(([k, lbl]) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => setLibraryFilter(k)}
+                              className={`rounded-md px-2 py-0.5 font-medium ${
+                                libraryFilter === k
+                                  ? 'bg-blue-600 text-white'
+                                  : 'text-slate-500 hover:text-slate-800'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {visibleLib.length === 0 ? (
+                        <div className="py-5 text-center text-[12px] text-slate-400">
+                          素材库暂无此类型素材，可切换上方「全部」或上传新文件
+                        </div>
+                      ) : (
+                        <div className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto pr-0.5">
+                          {visibleLib.map((item) => {
+                            const selected = data.assetId === item.id;
+                            const thumb = item.kind === 'image' ? item.url : item.thumbnail_url;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  updateNodeData(node.id, {
+                                    previewUrl:
+                                      item.kind === 'image' ? item.url : item.thumbnail_url || undefined,
+                                    outputVideoUrl: item.kind === 'video' ? item.url : undefined,
+                                    audioUrl: undefined,
+                                    assetId: item.id,
+                                    detectedAspectRatio: item.aspect_ratio || undefined,
+                                    totalDurationMs: item.duration_ms || undefined,
+                                    status: 'completed',
+                                    statusMessage: `已从素材库选用：${item.filename}`,
+                                  });
+                                  setShowLibraryPicker(false);
+                                  pushToast(`已从素材库选用「${item.filename}」`, 'success');
+                                }}
+                                title={item.filename}
+                                className={`group relative overflow-hidden rounded-lg border-2 bg-slate-950 text-left transition ${
+                                  selected
+                                    ? 'border-blue-500 ring-2 ring-blue-200'
+                                    : 'border-slate-200 hover:border-blue-400'
+                                }`}
+                              >
+                                <div className="flex h-20 w-full items-center justify-center bg-slate-950">
+                                  {thumb ? (
+                                    <img
+                                      src={thumb}
+                                      alt={item.filename}
+                                      className="h-full w-full object-contain"
+                                    />
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400">
+                                      {item.kind === 'video' ? '视频' : '图片'}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="absolute left-1 top-1 rounded bg-slate-900/80 px-1 py-0.5 text-[10px] font-medium text-white">
+                                  {item.kind === 'video' ? '视频' : '图'}
+                                </span>
+                                <div className="truncate bg-white px-1.5 py-1 text-[10.5px] font-medium text-slate-600">
+                                  {item.filename.replace(/^up_(?:dy_)?[0-9a-f]+_/i, '')}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Douyin share text / Direct URL extractor (only shown for video / generic empty asset nodes, not portrait image nodes) */}
             {!(
