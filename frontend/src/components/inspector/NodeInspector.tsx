@@ -12,7 +12,7 @@ import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import { useAppStore } from '../../stores/appStore';
 
-const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'] as const;
+const ASPECT_RATIOS = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '21:9'] as const;
 
 export function NodeInspector() {
   const inspectorOpen = useAppStore((s) => s.inspectorOpen);
@@ -51,8 +51,10 @@ export function NodeInspector() {
         outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
         audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
         assetId: uploaded.id,
+        detectedAspectRatio: uploaded.aspect_ratio || undefined,
+        totalDurationMs: uploaded.duration_ms || undefined,
         status: 'completed',
-        statusMessage: `已上传素材：${uploaded.filename}`,
+        statusMessage: `已上传素材：${uploaded.filename}${uploaded.aspect_ratio ? ` (${uploaded.aspect_ratio}${uploaded.duration_ms ? ` · ${(uploaded.duration_ms / 1000).toFixed(1)}s` : ''})` : ''}`,
       });
       await refreshAssets();
       pushToast(`已上传素材「${uploaded.filename}」`, 'success');
@@ -194,7 +196,7 @@ export function NodeInspector() {
                 <img
                   src={data.previewUrl}
                   alt="参考图"
-                  className="max-h-52 w-full rounded-xl border border-slate-200 object-cover"
+                  className="max-h-56 w-full rounded-xl border border-slate-200 bg-slate-950 object-contain"
                 />
               )
             )}
@@ -309,13 +311,13 @@ export function NodeInspector() {
             <div>
               <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">输出画幅</label>
               <select
-                value={data.aspectRatio || '9:16'}
+                value={data.aspectRatio || 'auto'}
                 onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
                 className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
               >
                 {ASPECT_RATIOS.map((r) => (
                   <option key={r} value={r}>
-                    {r}
+                    {r === 'auto' ? '自动匹配原素材' : r}
                   </option>
                 ))}
               </select>
@@ -361,13 +363,13 @@ export function NodeInspector() {
               <div>
                 <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">画幅</label>
                 <select
-                  value={data.aspectRatio || '9:16'}
+                  value={data.aspectRatio || 'auto'}
                   onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
                   className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
                 >
                   {ASPECT_RATIOS.map((r) => (
                     <option key={r} value={r}>
-                      {r}
+                      {r === 'auto' ? '自动匹配' : r}
                     </option>
                   ))}
                 </select>
@@ -378,13 +380,14 @@ export function NodeInspector() {
                   type="number"
                   min={4}
                   max={30}
-                  value={data.duration || 10}
+                  disabled={Boolean(data.autoDuration)}
+                  value={data.duration || 6}
                   onChange={(e) =>
                     updateNodeData(node.id, {
-                      duration: Math.max(4, Math.min(30, Number(e.target.value) || 10)),
+                      duration: Math.max(4, Math.min(30, Number(e.target.value) || 6)),
                     })
                   }
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] outline-none focus:border-blue-400"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] outline-none focus:border-blue-400 disabled:bg-slate-100 disabled:text-slate-400"
                 />
               </div>
               <div>
@@ -400,6 +403,15 @@ export function NodeInspector() {
                 </select>
               </div>
             </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-blue-100 bg-blue-50/50 px-3 py-2 text-[12.5px] font-medium text-blue-800">
+              <input
+                type="checkbox"
+                checked={Boolean(data.autoDuration)}
+                onChange={(e) => updateNodeData(node.id, { autoDuration: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600"
+              />
+              <span>自适应原素材 / 拆镜片段时长（推荐，自动对齐 4–15 秒，避免短片硬拉长）</span>
+            </label>
             <div className="grid grid-cols-2 items-center gap-2.5">
               <div>
                 <label className="mb-1 block text-[12.5px] font-semibold text-slate-600">

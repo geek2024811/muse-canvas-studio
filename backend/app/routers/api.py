@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from ..config import ASSETS_DIR, ensure_dirs, find_ffmpeg
 from ..db import database as db
 from ..engine.dag_runner import ORCHESTRATOR
-from ..media.processor import extract_video_thumbnail
+from ..media.processor import extract_video_thumbnail, probe_media_metadata
 from ..providers.muse2api_client import Muse2ApiClient, Muse2ApiError
 
 router = APIRouter(prefix="/api")
@@ -375,7 +375,8 @@ async def upload_asset(
         thumb = await asyncio.to_thread(extract_video_thumbnail, out_path)
         if thumb:
             thumb_name = thumb[0]
-    return await db.create_asset(
+    meta = await asyncio.to_thread(probe_media_metadata, out_path, kind)
+    created = await db.create_asset(
         kind=kind,
         filename=saved_name,
         file_path=str(out_path),
@@ -384,6 +385,8 @@ async def upload_asset(
         source_node_id=source_node_id,
         thumbnail_path=thumb_name,
     )
+    created.update(meta)
+    return created
 
 
 @router.delete("/assets/{asset_id}")

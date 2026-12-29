@@ -598,8 +598,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             kind: 'video',
             title: `换角镜头 ${shot.index} (${(shot.duration_ms / 1000).toFixed(1)}s)`,
             prompt:
-              '@Video1 是输入视频。把 @Video1 中的原主角完整替换为 @Image1 的新主角，彻底清除原脸型与服装特征；严格保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
-            aspectRatio: aspect,
+              '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 的新主角（严格换成 @Image1 的五官、发型与服装，彻底清除原脸型、旧衣服与手机状态栏）；保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
+            aspectRatio: 'auto',
+            autoDuration: true,
             duration: shot.duration_sec,
             sourceDurationMs: shot.duration_ms,
             videoMode: 'edit',
@@ -647,8 +648,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               kind: 'image',
               title: `重绘首帧 · 镜 ${shot.index}`,
               prompt:
-                '严格保持 @Image1 的镜头构图、景别与人物动作姿态，将人物完整替换为 @Image2 的新主角，升级电影质感并彻底清除水印字幕。',
-              aspectRatio: aspect,
+                '严格保持 @Image1 的镜头构图、景别与人物动作姿态，将人物完整替换为 @Image2 的新主角（完全采用 @Image2 的人脸五官、发型与服装，严禁保留原人物脸和旧衣服），升级电影质感并彻底清除手机状态栏、水印与字幕。',
+              aspectRatio: 'auto',
               candidateCount: 2,
               segmentIndex: shot.index,
               previewUrl: shot.keyframe_url || undefined,
@@ -676,7 +677,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               kind: 'video',
               title: `图生视频 · 镜 ${shot.index} (${(shot.duration_ms / 1000).toFixed(1)}s)`,
               prompt: '以 @Image1 为起始首帧自然连贯运动，保持主角五官与服装稳定一致。',
-              aspectRatio: aspect,
+              aspectRatio: 'auto',
+              autoDuration: true,
               duration: shot.duration_sec,
               sourceDurationMs: shot.duration_ms,
               videoMode: 'auto',
@@ -785,6 +787,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (ev.output.detected_aspect_ratio) patch.detectedAspectRatio = ev.output.detected_aspect_ratio;
             if (ev.output.total_duration_ms) patch.totalDurationMs = ev.output.total_duration_ms;
             if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
+            if (ev.output.resolved_duration) patch.duration = ev.output.resolved_duration;
           }
           set((s) => ({
             nodes: s.nodes.map((n) =>

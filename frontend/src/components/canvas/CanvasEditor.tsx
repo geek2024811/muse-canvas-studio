@@ -157,8 +157,10 @@ function CanvasInner() {
               outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
               audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
               assetId: uploaded.id,
+              detectedAspectRatio: uploaded.aspect_ratio || undefined,
+              totalDurationMs: uploaded.duration_ms || undefined,
               status: 'completed',
-              statusMessage: `已拖入素材：${uploaded.filename}`,
+              statusMessage: `已拖入素材：${uploaded.filename}${uploaded.aspect_ratio ? ` (${uploaded.aspect_ratio}${uploaded.duration_ms ? ` · ${(uploaded.duration_ms / 1000).toFixed(1)}s` : ''})` : ''}`,
             });
             await refreshAssets();
             pushToast(`已拖入画布并上传「${file.name}」`, 'success');

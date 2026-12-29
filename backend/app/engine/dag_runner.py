@@ -15,6 +15,7 @@ from ..media.processor import (
     generate_mock_image,
     generate_mock_video,
     prepare_video_ref_data_url,
+    probe_media_metadata,
     resolve_local_media_path,
     split_video_into_shots,
     stitch_videos_ffmpeg,
@@ -372,6 +373,8 @@ class WorkflowOrchestrator:
         audio_paths: list[Path] = []
         extracted_audio_paths: list[Path] = []
         shots: list[dict[str, Any]] = []
+        video_aspect_ratios: list[str] = []
+        image_aspect_ratios: list[str] = []
 
         for pid in parent_ids:
             out = ctx.node_outputs.get(pid) or {}
@@ -396,6 +399,18 @@ class WorkflowOrchestrator:
                 extracted_audio_paths.append(Path(out["extracted_audio_path"]))
             if out.get("shots"):
                 shots.extend(out["shots"])
+            det_ar = out.get("detected_aspect_ratio")
+            if det_ar and det_ar != "auto":
+                if out.get("shots") or out.get("video_path"):
+                    video_aspect_ratios.append(det_ar)
+                else:
+                    image_aspect_ratios.append(det_ar)
+
+        detected_aspect = (
+            video_aspect_ratios[0]
+            if video_aspect_ratios
+            else (image_aspect_ratios[0] if image_aspect_ratios else None)
+        )
 
         return {
             "text": "\n\n".join(t for t in texts if t),
@@ -408,6 +423,7 @@ class WorkflowOrchestrator:
             "audio_paths": audio_paths,
             "extracted_audio_paths": extracted_audio_paths,
             "shots": shots,
+            "detected_aspect_ratio": detected_aspect,
         }
 
     async def _run_single_node(
@@ -467,14 +483,24 @@ class WorkflowOrchestrator:
                     out["candidates"] = [
                         {"id": f"asset_{nid}", "url": preview_url, "kind": "image", "label": title}
                     ]
+                    img_meta = await asyncio.to_thread(probe_media_metadata, local_img, "image")
+                    if img_meta.get("aspect_ratio"):
+                        out["detected_aspect_ratio"] = img_meta["aspect_ratio"]
                 if local_vid:
                     out["video_path"] = str(local_vid)
                     out["video_url"] = video_url
+                    vid_meta = await asyncio.to_thread(probe_media_metadata, local_vid, "video")
+                    if vid_meta.get("aspect_ratio"):
+                        out["detected_aspect_ratio"] = vid_meta["aspect_ratio"]
+                    if vid_meta.get("duration_ms"):
+                        out["source_duration_ms"] = vid_meta["duration_ms"]
+                        out["total_duration_ms"] = vid_meta["duration_ms"]
                 if local_aud:
                     out["audio_path"] = str(local_aud)
                 ctx.node_outputs[nid] = out
                 ctx.completed_ids.add(nid)
-                await self._emit_node(ctx, node, "completed", progress=100, output=out)
+                public_out = {k: v for k, v in out.items() if not k.endswith("_path")}
+                await self._emit_node(ctx, node, "completed", progress=100, output=public_out)
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                 return nid
 
@@ -637,7 +663,12 @@ class WorkflowOrchestrator:
             # 4. AI IMAGE GENERATION (Multi-candidate fan-out)
             if kind == "image":
                 n_cand = max(1, min(4, int(data.get("candidateCount") or 2)))
-                aspect = data.get("aspectRatio") or "9:16"
+                raw_aspect = data.get("aspectRatio") or "auto"
+                aspect = (
+                    upstream.get("detected_aspect_ratio") or "9:16"
+                    if raw_aspect == "auto"
+                    else raw_aspect
+                )
                 full_prompt = "\n".join(p for p in [upstream["text"], data.get("prompt") or ""] if p).strip()
                 await self._emit_node(
                     ctx,
@@ -759,6 +790,7 @@ class WorkflowOrchestrator:
                     "image_path": str(first_path),
                     "candidates": candidates,
                     "candidate_paths": {k: str(v) for k, v in cand_paths.items()},
+                    "detected_aspect_ratio": aspect,
                 }
                 ctx.node_outputs[nid] = out
                 ctx.completed_ids.add(nid)
@@ -767,11 +799,12 @@ class WorkflowOrchestrator:
                     node,
                     "completed",
                     progress=100,
-                    status_message=f"已生成 {len(candidates)} 张候选图",
+                    status_message=f"已生成 {len(candidates)} 张 {aspect} 候选图",
                     account_label=first_cand.get("account_label"),
                     output={
                         "preview_url": first_cand["url"],
                         "candidates": candidates,
+                        "detected_aspect_ratio": aspect,
                     },
                 )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
@@ -790,6 +823,7 @@ class WorkflowOrchestrator:
                         "text": upstream["text"],
                         "preview_url": upstream["image_urls"][0] if upstream["image_urls"] else None,
                         "selected_image_path": str(upstream["image_paths"][0]) if upstream["image_paths"] else None,
+                        "detected_aspect_ratio": upstream.get("detected_aspect_ratio"),
                     }
                     ctx.node_outputs[nid] = out
                     ctx.completed_ids.add(nid)
@@ -832,6 +866,7 @@ class WorkflowOrchestrator:
                     "selected_candidate_id": chosen["id"],
                     "selected_image_path": chosen_path,
                     "candidates": cands,
+                    "detected_aspect_ratio": upstream.get("detected_aspect_ratio"),
                 }
                 ctx.node_outputs[nid] = out
                 ctx.completed_ids.add(nid)
@@ -860,12 +895,16 @@ class WorkflowOrchestrator:
 
             # 6. AI VIDEO GENERATION (Route 1 @Video1+@Image1 Edit & Route 2 I2V, Multi-Account Parallel)
             if kind == "video":
-                aspect = data.get("aspectRatio") or "9:16"
-                duration = max(4, min(30, int(data.get("duration") or 10)))
+                raw_aspect = data.get("aspectRatio") or "auto"
+                aspect = (
+                    upstream.get("detected_aspect_ratio") or "9:16"
+                    if raw_aspect == "auto"
+                    else raw_aspect
+                )
                 video_mode = data.get("videoMode") or "auto"
                 strip_ref_audio = bool(data.get("stripRefAudio", False))
                 seg_idx = int(data.get("segmentIndex") or 0)
-                prompt = (data.get("prompt") or f"以 @Image1 为主角生成 {duration} 秒高清视频").strip()
+                prompt = (data.get("prompt") or f"以 @Image1 为主角生成高清视频").strip()
                 ref_img_path = upstream["image_paths"][0] if upstream["image_paths"] else None
 
                 # Resolve optional reference video (@Video1): either specific segment from upstream split node or whole video asset
@@ -879,12 +918,17 @@ class WorkflowOrchestrator:
                     if chosen_shot.get("video_path"):
                         ref_vid_path = Path(chosen_shot["video_path"])
                     source_duration_ms = chosen_shot.get("duration_ms") or source_duration_ms
-                    if not data.get("duration") and chosen_shot.get("duration_sec"):
-                        duration = chosen_shot["duration_sec"]
                 elif upstream["video_paths"]:
                     ref_vid_path = upstream["video_paths"][0]
                     if upstream["video_durations_ms"] and upstream["video_durations_ms"][0]:
                         source_duration_ms = upstream["video_durations_ms"][0]
+
+                # Adaptive duration: when autoDuration is on (or duration is unset/0), automatically match upstream clip duration (4..15s)
+                auto_dur = bool(data.get("autoDuration", False)) or not data.get("duration")
+                if auto_dur and source_duration_ms:
+                    duration = max(4, min(15, int(round(source_duration_ms / 1000.0))))
+                else:
+                    duration = max(4, min(30, int(data.get("duration") or 6)))
 
                 # Auto-enable edit mode when upstream reference video is attached and mode is 'auto'
                 effective_video_mode = "edit" if (ref_vid_path and video_mode == "auto") else video_mode
@@ -950,6 +994,7 @@ class WorkflowOrchestrator:
                             "video_path": str(fpath),
                             "text": prompt,
                             "source_duration_ms": source_duration_ms,
+                            "detected_aspect_ratio": aspect,
                         }
                         ctx.node_outputs[nid] = out
                         ctx.completed_ids.add(nid)
@@ -959,8 +1004,13 @@ class WorkflowOrchestrator:
                             "completed",
                             progress=100,
                             account_label=acc_label,
-                            status_message="视频成片生成完成",
-                            output={"video_url": asset["url"], "source_duration_ms": source_duration_ms},
+                            status_message=f"视频成片生成完成（{aspect} · {duration}s）",
+                            output={
+                                "video_url": asset["url"],
+                                "source_duration_ms": source_duration_ms,
+                                "detected_aspect_ratio": aspect,
+                                "resolved_duration": duration,
+                            },
                         )
                         await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                         return nid
@@ -1078,6 +1128,7 @@ class WorkflowOrchestrator:
                         "video_path": str(fpath),
                         "text": prompt,
                         "source_duration_ms": source_duration_ms,
+                        "detected_aspect_ratio": aspect,
                     }
                     ctx.node_outputs[nid] = out
                     ctx.completed_ids.add(nid)
@@ -1088,8 +1139,13 @@ class WorkflowOrchestrator:
                         progress=100,
                         account_id=acc_id,
                         account_label=acc_name,
-                        status_message="视频成片已拉取到本地",
-                        output={"video_url": asset["url"], "source_duration_ms": source_duration_ms},
+                        status_message=f"视频成片已拉取到本地（{aspect} · {duration}s）",
+                        output={
+                            "video_url": asset["url"],
+                            "source_duration_ms": source_duration_ms,
+                            "detected_aspect_ratio": aspect,
+                            "resolved_duration": duration,
+                        },
                     )
                     await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                     return nid
@@ -1165,12 +1221,19 @@ body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc
                             zip_entries.append((f"images/locked_{p.name}", p))
 
                 if upstream["video_paths"] and stitch_mode == "concat_normalize":
-                    # Infer target aspect ratio from upstream video nodes instead of hardcoding 9:16
-                    export_ratio = data.get("aspectRatio") or "9:16"
-                    for p_node in ctx.graph.get("nodes") or []:
-                        if p_node["id"] in parent_ids and (p_node.get("data") or {}).get("aspectRatio"):
-                            export_ratio = p_node["data"]["aspectRatio"]
-                            break
+                    # Infer target aspect ratio from upstream detected ratio / video nodes (auto-matching portrait vs landscape)
+                    raw_exp_ar = data.get("aspectRatio") or "auto"
+                    if raw_exp_ar != "auto":
+                        export_ratio = raw_exp_ar
+                    elif upstream.get("detected_aspect_ratio"):
+                        export_ratio = upstream["detected_aspect_ratio"]
+                    else:
+                        export_ratio = "auto"
+                        for p_node in ctx.graph.get("nodes") or []:
+                            p_ar = (p_node.get("data") or {}).get("aspectRatio")
+                            if p_node["id"] in parent_ids and p_ar and p_ar != "auto":
+                                export_ratio = p_ar
+                                break
                     # Optional beat-trimming & original viral audio/BGM restoration
                     trim_ms = (
                         upstream["video_durations_ms"]

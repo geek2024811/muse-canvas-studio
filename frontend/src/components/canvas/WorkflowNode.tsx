@@ -121,8 +121,10 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
         outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
         audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
         assetId: uploaded.id,
+        detectedAspectRatio: uploaded.aspect_ratio || undefined,
+        totalDurationMs: uploaded.duration_ms || undefined,
         status: 'completed',
-        statusMessage: `已拖入素材：${uploaded.filename}`,
+        statusMessage: `已拖入素材：${uploaded.filename}${uploaded.aspect_ratio ? ` (${uploaded.aspect_ratio}${uploaded.duration_ms ? ` · ${(uploaded.duration_ms / 1000).toFixed(1)}s` : ''})` : ''}`,
       });
       await refreshAssets();
       pushToast(`已拖入上传「${file.name}」`, 'success');
@@ -320,11 +322,22 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
               ))}
             </div>
           ) : data.previewUrl ? (
-            <div className="relative h-[118px] overflow-hidden rounded-xl border border-slate-100 bg-slate-900">
-              <img src={data.previewUrl} alt={data.title} className="h-full w-full object-cover" />
+            <div className="relative flex h-[142px] items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-slate-950">
+              <img
+                src={data.previewUrl}
+                alt={data.title}
+                className={`h-full w-full ${data.kind === 'asset' ? 'object-contain' : 'object-cover'}`}
+              />
               {data.kind === 'asset' && data.outputVideoUrl && (
                 <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-indigo-600/90 px-2.5 py-0.5 text-[11px] font-medium text-white">
                   <Film className="h-3 w-3" /> 参考视频
+                  {data.detectedAspectRatio ? ` · ${data.detectedAspectRatio}` : ''}
+                  {data.totalDurationMs ? ` · ${(data.totalDurationMs / 1000).toFixed(1)}s` : ''}
+                </span>
+              )}
+              {data.kind === 'asset' && !data.outputVideoUrl && data.detectedAspectRatio && (
+                <span className="absolute left-2 top-2 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                  参考图 · {data.detectedAspectRatio}
                 </span>
               )}
               {data.candidates && data.candidates.length > 1 && (
@@ -375,18 +388,21 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
         <div className="space-y-2">
           {data.outputVideoUrl && isCompleted ? (
             <div
-              className="nodrag nopan relative overflow-hidden rounded-xl border border-slate-100 bg-slate-950"
+              className="nodrag nopan relative flex items-center justify-center overflow-hidden rounded-xl border border-slate-100 bg-slate-950"
               onMouseDown={(e) => e.stopPropagation()}
             >
               <video
                 src={data.outputVideoUrl}
-                className="nodrag nopan h-[124px] w-full object-cover"
+                className="nodrag nopan max-h-[210px] min-h-[130px] w-full object-contain bg-slate-950"
                 muted
                 playsInline
                 controls
               />
               <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
-                <Film className="h-3 w-3" /> {data.duration || 10}s · {data.aspectRatio || '9:16'}
+                <Film className="h-3 w-3" /> {data.duration || 6}s ·{' '}
+                {data.aspectRatio === 'auto'
+                  ? data.detectedAspectRatio || '自动画幅'
+                  : data.aspectRatio || data.detectedAspectRatio || '9:16'}
               </span>
             </div>
           ) : (
@@ -448,12 +464,12 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
           {data.exportVideoUrl && isCompleted ? (
             <div className="space-y-2">
               <div
-                className="nodrag nopan overflow-hidden rounded-xl border border-emerald-200 bg-slate-950"
+                className="nodrag nopan flex items-center justify-center overflow-hidden rounded-xl border border-emerald-200 bg-slate-950"
                 onMouseDown={(e) => e.stopPropagation()}
               >
                 <video
                   src={data.exportVideoUrl}
-                  className="nodrag nopan h-[116px] w-full object-cover"
+                  className="nodrag nopan max-h-[210px] min-h-[130px] w-full object-contain bg-slate-950"
                   controls
                   playsInline
                 />
@@ -504,14 +520,16 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
           {data.kind === 'image' && (
             <span className="shrink-0 text-slate-400">
               {data.segmentIndex ? `镜${data.segmentIndex} · ` : ''}
-              {data.candidateCount || 2}张 · {data.aspectRatio || '9:16'}
+              {data.candidateCount || 2}张 ·{' '}
+              {data.aspectRatio === 'auto' ? `自动(${data.detectedAspectRatio || '原素材'})` : data.aspectRatio || '9:16'}
             </span>
           )}
           {data.kind === 'video' && (
             <span className="shrink-0 text-slate-400">
               {data.videoMode === 'edit' ? '编辑 · ' : ''}
               {data.segmentIndex ? `镜${data.segmentIndex} · ` : ''}
-              {data.duration || 10}s · {data.aspectRatio || '9:16'}
+              {data.autoDuration ? `自适应${data.duration ? `(${data.duration}s)` : ''}` : `${data.duration || 6}s`} ·{' '}
+              {data.aspectRatio === 'auto' ? data.detectedAspectRatio || '自动画幅' : data.aspectRatio || '9:16'}
             </span>
           )}
         </div>

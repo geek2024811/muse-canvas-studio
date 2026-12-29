@@ -50,8 +50,9 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   model?: string;          // e.g. 'auto', 'muse-spark', 'muse-image-2.0', 'muse-video-2.0', or provider id
   accountId?: string;      // 'auto' or specific muse account id
   accountLabel?: string;
-  aspectRatio?: '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '21:9';
+  aspectRatio?: 'auto' | '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '21:9';
   duration?: number;       // 4-30 seconds for video
+  autoDuration?: boolean;  // automatically match upstream source/split duration (4-15s)
   candidateCount?: number; // 1-4 candidates for image node
   videoMode?: 'auto' | 'edit' | 'extend';
   stitchMode?: 'concat_normalize' | 'zip_only';
@@ -178,6 +179,10 @@ export interface AssetItem {
   source_node_id?: string | null;
   size_bytes: number;
   created_at: string;
+  aspect_ratio?: string | null;
+  duration_ms?: number | null;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface TaskRecord {

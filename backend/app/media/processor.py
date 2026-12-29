@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from ..config import ASSETS_DIR, EXPORTS_DIR, ensure_dirs, find_ffmpeg
 
@@ -23,6 +23,31 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
     "4:3": (800, 600),
     "21:9": (1050, 450),
 }
+
+EXPORT_DIMENSIONS: dict[str, tuple[int, int]] = {
+    "9:16": (720, 1280),
+    "16:9": (1280, 720),
+    "1:1": (1024, 1024),
+    "3:4": (768, 1024),
+    "4:3": (1024, 768),
+    "21:9": (1440, 616),
+}
+
+SUPPORTED_RATIOS: list[tuple[str, float]] = [
+    ("9:16", 9 / 16),
+    ("3:4", 3 / 4),
+    ("1:1", 1.0),
+    ("4:3", 4 / 3),
+    ("16:9", 16 / 9),
+    ("21:9", 21 / 9),
+]
+
+
+def _closest_aspect_ratio(w: int, h: int) -> str:
+    if w <= 0 or h <= 0:
+        return "9:16"
+    ratio = w / h
+    return min(SUPPORTED_RATIOS, key=lambda kv: abs(kv[1] - ratio))[0]
 
 
 def resolve_local_media_path(url_or_path: str | None) -> Path | None:
@@ -94,33 +119,60 @@ def probe_video_duration_ms(video_path: Path) -> int:
     return max(500, int((hh * 3600 + mm * 60 + ss) * 1000))
 
 
-def probe_video_aspect_ratio(video_path: Path) -> str:
-    """Detect closest supported aspect ratio from video dimensions."""
+def probe_video_dimensions(video_path: Path) -> tuple[int, int]:
+    """Probe effective display width & height (accounting for phone displaymatrix 90/-90/270 rotation)."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg or not video_path.is_file():
-        return "9:16"
+        return 720, 1280
     proc = subprocess.run(
         [ffmpeg, "-hide_banner", "-i", str(video_path)],
         capture_output=True,
         text=True,
         timeout=30,
     )
-    m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", proc.stderr or "")
+    stderr = proc.stderr or ""
+    m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", stderr)
     if not m:
-        return "9:16"
+        return 720, 1280
     w, h = int(m.group(1)), int(m.group(2))
-    if h <= 0:
-        return "9:16"
-    ratio = w / h
-    candidates = [
-        ("9:16", 9 / 16),
-        ("3:4", 3 / 4),
-        ("1:1", 1.0),
-        ("4:3", 4 / 3),
-        ("16:9", 16 / 9),
-        ("21:9", 21 / 9),
-    ]
-    return min(candidates, key=lambda kv: abs(kv[1] - ratio))[0]
+    # Phone-shot portrait clips are often stored 1920x1080 with +/-90 or 270 rotation metadata
+    if re.search(r"displaymatrix:\s*rotation\s*of\s*-?(?:90|270)(?:\.0+)?\b|rotate\s*:\s*-?(?:90|270)\b", stderr, re.I):
+        w, h = h, w
+    return w, h
+
+
+def probe_video_aspect_ratio(video_path: Path) -> str:
+    """Detect closest supported aspect ratio from video dimensions (respecting rotation metadata)."""
+    w, h = probe_video_dimensions(video_path)
+    return _closest_aspect_ratio(w, h)
+
+
+def probe_image_aspect_ratio(image_path: Path) -> tuple[str, int, int]:
+    """Detect closest supported aspect ratio from an image (respecting EXIF orientation)."""
+    try:
+        with Image.open(image_path) as img:
+            img = ImageOps.exif_transpose(img)
+            w, h = img.size
+            return _closest_aspect_ratio(w, h), w, h
+    except Exception:
+        return "9:16", 0, 0
+
+
+def probe_media_metadata(file_path: Path, kind: str) -> dict[str, Any]:
+    """Return probed aspect_ratio, width, height, and duration_ms for uploaded images/videos."""
+    if kind == "video":
+        w, h = probe_video_dimensions(file_path)
+        dur_ms = probe_video_duration_ms(file_path)
+        return {
+            "aspect_ratio": _closest_aspect_ratio(w, h),
+            "width": w,
+            "height": h,
+            "duration_ms": dur_ms,
+        }
+    if kind == "image":
+        ar, w, h = probe_image_aspect_ratio(file_path)
+        return {"aspect_ratio": ar, "width": w, "height": h, "duration_ms": None}
+    return {"aspect_ratio": None, "width": None, "height": None, "duration_ms": None}
 
 
 def extract_video_thumbnail(video_path: Path, at_sec: float = 0.2) -> tuple[str, Path] | None:
@@ -282,8 +334,10 @@ async def split_video_into_shots(
             "-ss", f"{start_s:.3f}",
             "-t", f"{dur_s:.3f}",
             "-i", str(video_path),
+            "-vf", "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-c:v", "libx264",
-            "-preset", "ultrafast",
+            "-preset", "fast",
+            "-crf", "22",
             "-pix_fmt", "yuv420p",
             "-movflags", "+faststart",
             *(["-an"] if strip_audio else ["-c:a", "aac", "-ar", "48000", "-ac", "2"]),
@@ -508,7 +562,10 @@ async def stitch_videos_ffmpeg(
     if not valid:
         raise RuntimeError("没有可拼接的上游视频文件")
 
-    w, h = ASPECT_DIMENSIONS.get(aspect_ratio, (540, 960))
+    if not aspect_ratio or aspect_ratio == "auto":
+        aspect_ratio = await asyncio.to_thread(probe_video_aspect_ratio, valid[0][0])
+
+    w, h = EXPORT_DIMENSIONS.get(aspect_ratio, (720, 1280))
     w -= w % 2
     h -= h % 2
     filename = f"export_stitched_{uuid.uuid4().hex[:8]}.mp4"
@@ -527,9 +584,9 @@ async def stitch_videos_ffmpeg(
         input_args.extend(["-i", str(p)])
         v_filters.append(
             f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v{idx}]"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{idx}]"
         )
-        # Gentle 0.08s fade in/out at seams to prevent audio click pops
+        # Gentle 0.06s fade in at seams to prevent audio click pops
         a_filters.append(f"[{idx}:a]aresample=48000,afade=t=in:st=0:d=0.06[a{idx}]")
         concat_in_av.append(f"[v{idx}][a{idx}]")
         concat_in_v.append(f"[v{idx}]")
@@ -549,7 +606,9 @@ async def stitch_videos_ffmpeg(
             "-map", f"{audio_in_idx}:a:0",
             "-c:v", "libx264",
             "-preset", "fast",
+            "-crf", "20",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             "-c:a", "aac",
             "-ar", "48000",
             "-ac", "2",
@@ -563,9 +622,11 @@ async def stitch_videos_ffmpeg(
     if len(valid) == 1:
         args = [
             *input_args,
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p",
+            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
             "-c:v", "libx264",
             "-preset", "fast",
+            "-crf", "20",
+            "-movflags", "+faststart",
             "-c:a", "aac",
             "-ar", "48000",
             "-ac", "2",
@@ -575,8 +636,8 @@ async def stitch_videos_ffmpeg(
         if code != 0:
             args_no_a = [
                 *input_args,
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p",
-                "-c:v", "libx264", "-preset", "fast", "-an",
+                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-movflags", "+faststart", "-an",
                 str(out_path),
             ]
             code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_no_a, False)
@@ -592,7 +653,9 @@ async def stitch_videos_ffmpeg(
         "-map", "[aout]",
         "-c:v", "libx264",
         "-preset", "fast",
+        "-crf", "20",
         "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
         "-c:a", "aac",
         "-ar", "48000",
         "-ac", "2",
@@ -607,7 +670,9 @@ async def stitch_videos_ffmpeg(
             "-map", "[vout]",
             "-c:v", "libx264",
             "-preset", "fast",
+            "-crf", "20",
             "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
             str(out_path),
         ]
         code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_v, False)
