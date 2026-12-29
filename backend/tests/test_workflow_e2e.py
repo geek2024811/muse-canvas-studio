@@ -167,3 +167,12 @@ def test_full_mock_workflow_and_ffmpeg_stitch(monkeypatch, tmp_path):
         zip_file = exports_dir / Path(exp_out["export_zip_url"]).name
         assert mp4_file.is_file() and mp4_file.stat().st_size > 1000
         assert zip_file.is_file() and zip_file.stat().st_size > 1000
+
+        # Verify generated preview/video/export URLs were persisted back to projects.graph_json
+        persisted = client.get(f"/api/projects/{proj['id']}").json()
+        p_nodes = {n["id"]: n["data"] for n in persisted["graph_json"]["nodes"]}
+        assert p_nodes["n_img"]["status"] == "completed"
+        assert p_nodes["n_img"]["previewUrl"].startswith("/media/assets/")
+        assert p_nodes["n_pick"]["previewUrl"].startswith("/media/assets/")
+        assert p_nodes["n_v1"]["outputVideoUrl"].endswith(".mp4")
+        assert p_nodes["n_exp"]["exportVideoUrl"].endswith(".mp4")

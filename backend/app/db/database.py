@@ -296,6 +296,64 @@ async def delete_project(project_id: str) -> None:
         await db.commit()
 
 
+async def sync_node_runtime_to_project(
+    project_id: str,
+    node_id: str,
+    status: str,
+    progress: int = 0,
+    status_message: str | None = None,
+    queue_reason: str | None = None,
+    account_label: str | None = None,
+    error: str | None = None,
+    output: dict[str, Any] | None = None,
+) -> None:
+    """Persist live node execution state & generated media URLs into projects.graph_json so reloads keep previews."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT graph_json FROM projects WHERE id = ?", (project_id,))
+        row = await cur.fetchone()
+        if not row:
+            return
+        graph = json.loads(row[0])
+        changed = False
+        for node in graph.get("nodes") or []:
+            if node.get("id") != node_id:
+                continue
+            data = node.setdefault("data", {})
+            data["status"] = status
+            data["progress"] = progress
+            if status_message is not None:
+                data["statusMessage"] = status_message
+            data["queueReason"] = queue_reason
+            if account_label:
+                data["accountLabel"] = account_label
+            data["error"] = error
+            if output:
+                if output.get("preview_url"):
+                    data["previewUrl"] = output["preview_url"]
+                if output.get("candidates"):
+                    data["candidates"] = output["candidates"]
+                if output.get("selected_candidate_id"):
+                    data["selectedCandidateId"] = output["selected_candidate_id"]
+                if output.get("text"):
+                    data["outputText"] = output["text"]
+                if output.get("video_url"):
+                    data["outputVideoUrl"] = output["video_url"]
+                if output.get("export_video_url"):
+                    data["exportVideoUrl"] = output["export_video_url"]
+                if output.get("export_zip_url"):
+                    data["exportZipUrl"] = output["export_zip_url"]
+                if output.get("space_html"):
+                    data["spaceHtml"] = output["space_html"]
+            changed = True
+            break
+        if changed:
+            await db.execute(
+                "UPDATE projects SET graph_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(graph, ensure_ascii=False), utc_now_iso(), project_id),
+            )
+            await db.commit()
+
+
 # ---------------- Runs & Node Executions ----------------
 async def create_run(project_id: str, mode: str, total_nodes: int) -> dict[str, Any]:
     rid = f"run_{uuid.uuid4().hex[:10]}"

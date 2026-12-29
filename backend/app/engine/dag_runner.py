@@ -177,6 +177,22 @@ class WorkflowOrchestrator:
             output=output,
             upstream_task_id=upstream_task_id,
         )
+        # Persist key runtime outputs back into projects.graph_json so page reloads keep generated previews
+        if status in ("waiting_approval", "completed", "failed", "cancelled") or output is not None:
+            try:
+                await db.sync_node_runtime_to_project(
+                    project_id=ctx.project_id,
+                    node_id=node["id"],
+                    status=status,
+                    progress=progress,
+                    status_message=status_message,
+                    queue_reason=queue_reason,
+                    account_label=account_label,
+                    error=error,
+                    output=output,
+                )
+            except Exception:
+                pass
         ctx.broadcast(
             {
                 "type": "node_update",
