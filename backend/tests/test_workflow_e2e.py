@@ -176,3 +176,155 @@ def test_full_mock_workflow_and_ffmpeg_stitch(monkeypatch, tmp_path):
         assert p_nodes["n_pick"]["previewUrl"].startswith("/media/assets/")
         assert p_nodes["n_v1"]["outputVideoUrl"].endswith(".mp4")
         assert p_nodes["n_exp"]["exportVideoUrl"].endswith(".mp4")
+
+
+def test_viral_remake_split_and_audio_restore(monkeypatch, tmp_path):
+    """End-to-end test for Route 1 & 2 viral video remake: upload MP4 -> FFmpeg split + mute + audio extract -> parallel edit -> beat-trim + BGM restore."""
+    import time
+    from app import config as cfg
+    from app.db import database as db
+    from app.media import processor as proc
+
+    assets_dir = tmp_path / "assets"
+    exports_dir = tmp_path / "exports"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    db_file = tmp_path / "test_viral.db"
+
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(cfg, "EXPORTS_DIR", exports_dir)
+    monkeypatch.setattr(cfg, "DB_PATH", db_file)
+    monkeypatch.setattr(db, "DB_PATH", db_file)
+    monkeypatch.setattr(proc, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(proc, "EXPORTS_DIR", exports_dir)
+
+    from app.main import app
+
+    # Create a real 7-second source video with audio & a character reference PNG
+    _, src_mp4, _ = asyncio.run(proc.generate_mock_video(shot_index=1, aspect_ratio="9:16", clip_seconds=7.0))
+    _, char_png, _ = proc.generate_mock_image("NewHero", variant_index=2, aspect_ratio="9:16")
+
+    with TestClient(app) as client:
+        client.put("/api/pool/config", json={"mode": "mock", "mock_account_count": 3})
+
+        # Upload source viral video & verify thumbnail extraction
+        with open(src_mp4, "rb") as f:
+            up_vid = client.post("/api/assets/upload", files={"file": ("viral_src.mp4", f, "video/mp4")}).json()
+        assert up_vid["kind"] == "video"
+        assert up_vid["thumbnail_url"] is not None
+
+        with open(char_png, "rb") as f:
+            up_img = client.post("/api/assets/upload", files={"file": ("hero.png", f, "image/png")}).json()
+        assert up_img["kind"] == "image"
+
+        viral_graph = {
+            "nodes": [
+                {
+                    "id": "src_v",
+                    "type": "workflowNode",
+                    "position": {"x": 0, "y": 0},
+                    "data": {
+                        "kind": "asset",
+                        "title": "原爆款视频",
+                        "outputVideoUrl": up_vid["url"],
+                        "previewUrl": up_vid["thumbnail_url"],
+                    },
+                },
+                {
+                    "id": "char_i",
+                    "type": "workflowNode",
+                    "position": {"x": 0, "y": 200},
+                    "data": {
+                        "kind": "asset",
+                        "title": "新主角图",
+                        "previewUrl": up_img["url"],
+                    },
+                },
+                {
+                    "id": "sp1",
+                    "type": "workflowNode",
+                    "position": {"x": 300, "y": 0},
+                    "data": {
+                        "kind": "split",
+                        "title": "切段与去声",
+                        "splitMode": "segment",
+                        "segmentSeconds": 4,
+                        "stripAudio": True,
+                    },
+                },
+                {
+                    "id": "ed1",
+                    "type": "workflowNode",
+                    "position": {"x": 620, "y": -80},
+                    "data": {
+                        "kind": "video",
+                        "title": "换角段 1",
+                        "videoMode": "edit",
+                        "segmentIndex": 1,
+                        "aspectRatio": "9:16",
+                        "duration": 4,
+                    },
+                },
+                {
+                    "id": "ed2",
+                    "type": "workflowNode",
+                    "position": {"x": 620, "y": 120},
+                    "data": {
+                        "kind": "video",
+                        "title": "换角段 2",
+                        "videoMode": "edit",
+                        "segmentIndex": 2,
+                        "aspectRatio": "9:16",
+                        "duration": 4,
+                    },
+                },
+                {
+                    "id": "ex1",
+                    "type": "workflowNode",
+                    "position": {"x": 950, "y": 20},
+                    "data": {
+                        "kind": "export",
+                        "title": "卡拍拼接+原声回填",
+                        "stitchMode": "concat_normalize",
+                        "trimToSourceDuration": True,
+                        "restoreOriginalAudio": True,
+                    },
+                },
+            ],
+            "edges": [
+                {"id": "ve1", "source": "src_v", "target": "sp1"},
+                {"id": "ve2", "source": "sp1", "target": "ed1"},
+                {"id": "ve3", "source": "sp1", "target": "ed2"},
+                {"id": "ve4", "source": "char_i", "target": "ed1"},
+                {"id": "ve5", "source": "char_i", "target": "ed2"},
+                {"id": "ve6", "source": "ed1", "target": "ex1"},
+                {"id": "ve7", "source": "ed2", "target": "ex1"},
+            ],
+        }
+
+        proj = client.post(
+            "/api/projects",
+            json={"name": "爆款复刻双段测试", "template_type": "viral_swap", "graph_json": viral_graph},
+        ).json()
+        run = client.post(
+            f"/api/projects/{proj['id']}/runs",
+            json={"mode": "mock", "graph_json": viral_graph},
+        ).json()
+
+        final_state = None
+        for _ in range(100):
+            st = client.get(f"/api/runs/{run['id']}").json()
+            if st["run"]["status"] in ("completed", "failed", "cancelled"):
+                final_state = st
+                break
+            time.sleep(0.25)
+
+        assert final_state is not None
+        assert final_state["run"]["status"] == "completed", f"Viral run failed: {final_state}"
+        sp_out = final_state["nodes"]["sp1"]["output"]
+        assert len(sp_out["shots"]) == 2
+        assert sp_out["extracted_audio_url"].endswith(".m4a")
+        ex_out = final_state["nodes"]["ex1"]["output"]
+        mp4_out = exports_dir / Path(ex_out["export_video_url"]).name
+        assert mp4_out.is_file() and mp4_out.stat().st_size > 1000

@@ -13,6 +13,8 @@ import { api } from '../services/api';
 import {
   createEcommerceTemplate,
   createStreetDanceTemplate,
+  createViralRemakeI2VTemplate,
+  createViralSwapTemplate,
   NODE_CATALOG_MAP,
 } from '../templates/workflows';
 import type {
@@ -88,7 +90,10 @@ interface AppState {
   refreshProjects: () => Promise<void>;
 
   loadProject: (id: string) => Promise<void>;
-  createNewProject: (template?: 'street_dance' | 'ecommerce' | 'blank', name?: string) => Promise<void>;
+  createNewProject: (
+    template?: 'street_dance' | 'ecommerce' | 'viral_swap' | 'viral_remake_i2v' | 'blank',
+    name?: string,
+  ) => Promise<void>;
   renameCurrentProject: (name: string) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
   saveCurrentProject: (bumpVersion?: boolean) => Promise<void>;
@@ -105,6 +110,7 @@ interface AppState {
   updateNodeData: (nodeId: string, patch: Partial<WorkflowNodeData>) => void;
   deleteNode: (nodeId: string) => void;
   applyAutoLayout: () => void;
+  expandSplitShots: (splitNodeId: string, route: 'route1_edit' | 'route2_i2v') => void;
   locateNode: (nodeId: string) => void;
 
   // Run control
@@ -285,13 +291,21 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? createStreetDanceTemplate()
         : template === 'ecommerce'
           ? createEcommerceTemplate()
-          : { nodes: [], edges: [] };
+          : template === 'viral_swap'
+            ? createViralSwapTemplate()
+            : template === 'viral_remake_i2v'
+              ? createViralRemakeI2VTemplate()
+              : { nodes: [], edges: [] };
     const defaultTitle =
       template === 'street_dance'
         ? `30s 竖屏街舞工作流 ${nowShortStamp()}`
         : template === 'ecommerce'
           ? `16s 商品广告工作流 ${nowShortStamp()}`
-          : `新建短片画布 ${nowShortStamp()}`;
+          : template === 'viral_swap'
+            ? `爆款视频直换主角 ${nowShortStamp()}`
+            : template === 'viral_remake_i2v'
+              ? `爆款拆镜重绘复刻 ${nowShortStamp()}`
+              : `新建短片画布 ${nowShortStamp()}`;
     const name = customName || defaultTitle;
     try {
       const created = await api.createProject({
@@ -532,6 +546,178 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().pushToast('已自动整理画布排版', 'info');
   },
 
+  expandSplitShots: (splitNodeId, route) => {
+    const { nodes, edges } = get();
+    const splitNode = nodes.find((n) => n.id === splitNodeId);
+    const shots = splitNode?.data.shots || [];
+    if (!splitNode || shots.length === 0) {
+      get().pushToast('请先运行「视频拆镜 / 切段」节点，获取分段后再一键展开', 'error');
+      return;
+    }
+
+    get().pushHistory();
+    const aspect = (splitNode.data.detectedAspectRatio as WorkflowNodeData['aspectRatio']) || '9:16';
+    // Try to locate an existing character image asset/pick node on the canvas to auto-wire
+    const charNode = nodes.find(
+      (n) =>
+        n.id !== splitNodeId &&
+        (n.data.kind === 'pick' ||
+          (n.data.kind === 'asset' && Boolean(n.data.previewUrl) && !n.data.outputVideoUrl)),
+    );
+
+    const newNodes: Node<WorkflowNodeData>[] = [];
+    const newEdges: Edge[] = [];
+    const ts = Date.now().toString(36).slice(-4);
+    const baseX = splitNode.position.x + 360;
+    const baseY = splitNode.position.y - Math.max(0, (shots.length - 1) * 90);
+    const exportId = `exp_remake_${ts}`;
+
+    if (route === 'route1_edit') {
+      const vidIds: string[] = [];
+      shots.forEach((shot, i) => {
+        const vidId = `vid_edit_${ts}_${shot.index}`;
+        vidIds.push(vidId);
+        newNodes.push({
+          id: vidId,
+          type: 'workflowNode',
+          position: { x: baseX, y: baseY + i * 230 },
+          data: {
+            kind: 'video',
+            title: `换角镜头 ${shot.index} (${(shot.duration_ms / 1000).toFixed(1)}s)`,
+            prompt:
+              '@Video1 是输入视频。把 @Video1 中的原主角完整替换为 @Image1 的新主角，彻底清除原脸型与服装特征；严格保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
+            aspectRatio: aspect,
+            duration: shot.duration_sec,
+            sourceDurationMs: shot.duration_ms,
+            videoMode: 'edit',
+            segmentIndex: shot.index,
+            model: 'muse-video-2.0',
+            accountId: 'auto',
+            status: 'idle',
+          },
+        });
+        newEdges.push({ id: `e_sp_${vidId}`, source: splitNodeId, target: vidId, type: 'default' });
+        if (charNode) {
+          newEdges.push({ id: `e_ch_${vidId}`, source: charNode.id, target: vidId, type: 'default' });
+        }
+        newEdges.push({ id: `e_ex_${vidId}`, source: vidId, target: exportId, type: 'default' });
+      });
+
+      newNodes.push({
+        id: exportId,
+        type: 'workflowNode',
+        position: { x: baseX + 370, y: splitNode.position.y },
+        data: {
+          kind: 'export',
+          title: `复刻成片 (${shots.length}段拼接+原声)`,
+          prompt: '按原片时长卡拍拼接全部换角片段，并自动回填原爆款音频 / BGM',
+          aspectRatio: aspect,
+          stitchMode: 'concat_normalize',
+          trimToSourceDuration: true,
+          restoreOriginalAudio: true,
+          status: 'idle',
+        },
+      });
+    } else {
+      shots.forEach((shot, i) => {
+        const y = baseY + i * 250;
+        const imgId = `img_rp_${ts}_${shot.index}`;
+        const pickId = `pick_rp_${ts}_${shot.index}`;
+        const vidId = `vid_rp_${ts}_${shot.index}`;
+
+        newNodes.push(
+          {
+            id: imgId,
+            type: 'workflowNode',
+            position: { x: baseX, y },
+            data: {
+              kind: 'image',
+              title: `重绘首帧 · 镜 ${shot.index}`,
+              prompt:
+                '严格保持 @Image1 的镜头构图、景别与人物动作姿态，将人物完整替换为 @Image2 的新主角，升级电影质感并彻底清除水印字幕。',
+              aspectRatio: aspect,
+              candidateCount: 2,
+              segmentIndex: shot.index,
+              previewUrl: shot.keyframe_url || undefined,
+              model: 'muse-image-2.0',
+              accountId: 'auto',
+              status: 'idle',
+            },
+          },
+          {
+            id: pickId,
+            type: 'workflowNode',
+            position: { x: baseX + 350, y },
+            data: {
+              kind: 'pick',
+              title: `选图把关 · 镜 ${shot.index}`,
+              prompt: '确认重绘首帧无穿帮后放行生成视频',
+              status: 'idle',
+            },
+          },
+          {
+            id: vidId,
+            type: 'workflowNode',
+            position: { x: baseX + 700, y },
+            data: {
+              kind: 'video',
+              title: `图生视频 · 镜 ${shot.index} (${(shot.duration_ms / 1000).toFixed(1)}s)`,
+              prompt: '以 @Image1 为起始首帧自然连贯运动，保持主角五官与服装稳定一致。',
+              aspectRatio: aspect,
+              duration: shot.duration_sec,
+              sourceDurationMs: shot.duration_ms,
+              videoMode: 'auto',
+              segmentIndex: shot.index,
+              model: 'muse-video-2.0',
+              accountId: 'auto',
+              status: 'idle',
+            },
+          },
+        );
+
+        newEdges.push(
+          { id: `e_s_${imgId}`, source: splitNodeId, target: imgId, type: 'default' },
+          { id: `e_ip_${imgId}`, source: imgId, target: pickId, type: 'default' },
+          { id: `e_pv_${vidId}`, source: pickId, target: vidId, type: 'default' },
+          { id: `e_ve_${vidId}`, source: vidId, target: exportId, type: 'default' },
+        );
+        if (charNode) {
+          newEdges.push({ id: `e_c_${imgId}`, source: charNode.id, target: imgId, type: 'default' });
+        }
+      });
+
+      newNodes.push({
+        id: exportId,
+        type: 'workflowNode',
+        position: { x: baseX + 1060, y: splitNode.position.y },
+        data: {
+          kind: 'export',
+          title: `拆镜重绘成片 (${shots.length}镜+原声)`,
+          prompt: '按原片时长卡拍裁切拼接，并回填原爆款音频 / BGM',
+          aspectRatio: aspect,
+          stitchMode: 'concat_normalize',
+          trimToSourceDuration: true,
+          restoreOriginalAudio: true,
+          status: 'idle',
+        },
+      });
+    }
+
+    const mergedNodes = autoLayoutGraph([...nodes, ...newNodes], [...edges, ...newEdges]);
+    set({
+      nodes: mergedNodes,
+      edges: [...edges, ...newEdges],
+      saveState: 'unsaved',
+    });
+    scheduleAutoSave(get);
+    get().pushToast(
+      route === 'route1_edit'
+        ? `已按路线一展开 ${shots.length} 路并行视频换角节点与拼接导出`
+        : `已按路线二展开 ${shots.length} 组「重绘首帧 → 选图 → 图生视频」流水线`,
+      'success',
+    );
+  },
+
   locateNode: (nodeId) => {
     set({
       activePage: 'canvas',
@@ -618,6 +804,11 @@ export const useAppStore = create<AppState>((set, get) => ({
               if (ev.output.export_video_url) patch.exportVideoUrl = ev.output.export_video_url;
               if (ev.output.export_zip_url) patch.exportZipUrl = ev.output.export_zip_url;
               if (ev.output.space_html) patch.spaceHtml = ev.output.space_html;
+              if (ev.output.shots) patch.shots = ev.output.shots;
+              if (ev.output.extracted_audio_url) patch.extractedAudioUrl = ev.output.extracted_audio_url;
+              if (ev.output.detected_aspect_ratio) patch.detectedAspectRatio = ev.output.detected_aspect_ratio;
+              if (ev.output.total_duration_ms) patch.totalDurationMs = ev.output.total_duration_ms;
+              if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
             }
             set((s) => ({
               nodes: s.nodes.map((n) =>

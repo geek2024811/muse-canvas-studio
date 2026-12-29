@@ -1,6 +1,7 @@
 export type NodeKind =
   | 'text'
   | 'asset'
+  | 'split'
   | 'write'
   | 'image'
   | 'pick'
@@ -32,6 +33,15 @@ export interface MediaCandidate {
   asset_id?: string;
 }
 
+export interface VideoShotItem {
+  index: number;
+  start_ms: number;
+  duration_ms: number;
+  duration_sec: number;
+  video_url: string;
+  keyframe_url?: string | null;
+}
+
 export interface WorkflowNodeData extends Record<string, unknown> {
   kind: NodeKind;
   title: string;
@@ -45,6 +55,21 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   candidateCount?: number; // 1-4 candidates for image node
   videoMode?: 'auto' | 'edit' | 'extend';
   stitchMode?: 'concat_normalize' | 'zip_only';
+  // Split & Viral Remake parameters
+  splitMode?: 'segment' | 'scene';
+  segmentSeconds?: number;
+  sceneThreshold?: number;
+  stripAudio?: boolean;
+  stripRefAudio?: boolean;
+  segmentIndex?: number;
+  trimToSourceDuration?: boolean;
+  restoreOriginalAudio?: boolean;
+  shots?: VideoShotItem[];
+  extractedAudioUrl?: string;
+  detectedAspectRatio?: string;
+  totalDurationMs?: number;
+  sourceDurationMs?: number;
+  audioUrl?: string;
   spaceHtml?: string;
   spaceUrl?: string;
   // Runtime visual state

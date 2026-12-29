@@ -4,11 +4,12 @@ import asyncio
 import base64
 import io
 import mimetypes
+import re
 import subprocess
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from PIL import Image, ImageDraw
 
@@ -59,6 +60,272 @@ def file_to_data_url(file_path: Path, max_bytes: int = 3_200_000) -> str:
     return f"data:{mime};base64,{b64}"
 
 
+def _run_ffmpeg_sync(args: list[str], capture_stderr: bool = True) -> tuple[int, str]:
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return 1, "FFmpeg 未安装"
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-hide_banner", *(["-loglevel", "error"] if not capture_stderr else []), *args],
+        capture_output=True,
+        text=True,
+        timeout=240,
+    )
+    return proc.returncode, (proc.stderr or "").strip()
+
+
+def probe_video_duration_ms(video_path: Path) -> int:
+    """Probe video duration in milliseconds using ffmpeg stderr output (no separate ffprobe needed)."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg or not video_path.is_file():
+        return 10000
+    proc = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(video_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr or "")
+    if not m:
+        return 10000
+    hh, mm, ss = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return max(500, int((hh * 3600 + mm * 60 + ss) * 1000))
+
+
+def probe_video_aspect_ratio(video_path: Path) -> str:
+    """Detect closest supported aspect ratio from video dimensions."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg or not video_path.is_file():
+        return "9:16"
+    proc = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(video_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", proc.stderr or "")
+    if not m:
+        return "9:16"
+    w, h = int(m.group(1)), int(m.group(2))
+    if h <= 0:
+        return "9:16"
+    ratio = w / h
+    candidates = [
+        ("9:16", 9 / 16),
+        ("3:4", 3 / 4),
+        ("1:1", 1.0),
+        ("4:3", 4 / 3),
+        ("16:9", 16 / 9),
+        ("21:9", 21 / 9),
+    ]
+    return min(candidates, key=lambda kv: abs(kv[1] - ratio))[0]
+
+
+def extract_video_thumbnail(video_path: Path, at_sec: float = 0.2) -> tuple[str, Path] | None:
+    """Extract a crisp JPEG thumbnail frame from a local video."""
+    ensure_dirs()
+    fname = f"thumb_{uuid.uuid4().hex[:8]}.jpg"
+    out_path = ASSETS_DIR / fname
+    code, _ = _run_ffmpeg_sync(
+        ["-ss", f"{max(0.0, at_sec):.3f}", "-i", str(video_path), "-frames:v", "1", "-q:v", "3", str(out_path)],
+        capture_stderr=False,
+    )
+    if code == 0 and out_path.is_file() and out_path.stat().st_size > 0:
+        return fname, out_path
+    return None
+
+
+def extract_audio_track(video_path: Path) -> tuple[str, Path, int] | None:
+    """Extract full audio track from source video as AAC/M4A for later BGM/original voice restoration."""
+    ensure_dirs()
+    fname = f"audio_{uuid.uuid4().hex[:8]}.m4a"
+    out_path = ASSETS_DIR / fname
+    code, _ = _run_ffmpeg_sync(
+        ["-i", str(video_path), "-vn", "-c:a", "aac", "-b:a", "192k", str(out_path)],
+        capture_stderr=False,
+    )
+    if code == 0 and out_path.is_file() and out_path.stat().st_size > 512:
+        return fname, out_path, out_path.stat().st_size
+    out_path.unlink(missing_ok=True)
+    return None
+
+
+async def prepare_video_ref_data_url(
+    video_path: Path,
+    strip_audio: bool = False,
+    max_bytes: int = 34 * 1024 * 1024,
+) -> str:
+    """Prepare a reference MP4 for muse2api (@Video1): optionally strip audio and ensure <= 34 MiB."""
+    target = video_path
+    tmp_path: Path | None = None
+    needs_transcode = strip_audio or (video_path.stat().st_size > max_bytes)
+    if needs_transcode:
+        ensure_dirs()
+        tmp_path = ASSETS_DIR / f"refvid_{uuid.uuid4().hex[:8]}.mp4"
+        args = [
+            "-i", str(video_path),
+            "-vf", "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-crf", "24",
+            "-pix_fmt", "yuv420p",
+            *(["-an"] if strip_audio else ["-c:a", "aac", "-b:a", "128k"]),
+            str(tmp_path),
+        ]
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args, False)
+        if code == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            target = tmp_path
+        else:
+            if tmp_path:
+                tmp_path.unlink(missing_ok=True)
+            if video_path.stat().st_size > 40 * 1024 * 1024:
+                raise RuntimeError(f"参考视频超过 40 MiB 且压缩失败: {err}")
+
+    try:
+        raw = target.read_bytes()
+        b64 = base64.b64encode(raw).decode("ascii")
+        return f"data:video/mp4;base64,{b64}"
+    finally:
+        if tmp_path and tmp_path.is_file():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _detect_scene_cuts_ms(video_path: Path, threshold: float, total_ms: int) -> list[int]:
+    """Detect scene cut timestamps (ms) using FFmpeg scene score filter."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return [0, total_ms]
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-i", str(video_path),
+            "-filter:v", f"select='gt(scene,{threshold:.2f})',showinfo",
+            "-f", "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    cuts = [0]
+    for m in re.finditer(r"pts_time:(\d+(?:\.\d+)?)", proc.stderr or ""):
+        ms = int(float(m.group(1)) * 1000)
+        if ms - cuts[-1] >= 1200 and total_ms - ms >= 1000:
+            cuts.append(ms)
+    cuts.append(total_ms)
+    return cuts
+
+
+async def split_video_into_shots(
+    video_path: Path,
+    mode: str = "segment",
+    segment_seconds: int = 10,
+    scene_threshold: float = 0.25,
+    strip_audio: bool = True,
+    max_shots: int = 8,
+) -> dict[str, Any]:
+    """Split source viral video via local FFmpeg (0 cost) into shots + keyframes + extracted original audio."""
+    ensure_dirs()
+    total_ms = await asyncio.to_thread(probe_video_duration_ms, video_path)
+    aspect_ratio = await asyncio.to_thread(probe_video_aspect_ratio, video_path)
+    audio_info = await asyncio.to_thread(extract_audio_track, video_path)
+
+    seg_ms = max(4, min(28, int(segment_seconds or 10))) * 1000
+    boundaries: list[int] = [0]
+
+    if mode == "scene":
+        detected = await asyncio.to_thread(_detect_scene_cuts_ms, video_path, scene_threshold, total_ms)
+        if len(detected) > 2:
+            boundaries = detected
+        else:
+            # Smooth 1-take video: fall back to clean balanced segments
+            cur = 0
+            while cur + seg_ms < total_ms - 800:
+                cur += seg_ms
+                boundaries.append(cur)
+            boundaries.append(total_ms)
+    else:
+        # 'segment' mode: keep whole if <= seg_ms + 1.5s, otherwise divide evenly into <= seg_ms chunks
+        if total_ms <= seg_ms + 1500:
+            boundaries = [0, total_ms]
+        else:
+            num_chunks = min(max_shots, max(2, (total_ms + seg_ms - 1) // seg_ms))
+            step = total_ms // num_chunks
+            for i in range(1, num_chunks):
+                boundaries.append(i * step)
+            boundaries.append(total_ms)
+
+    # Cap max shots cleanly
+    if len(boundaries) - 1 > max_shots:
+        trimmed = [boundaries[0]]
+        stride = (len(boundaries) - 1) / max_shots
+        for i in range(1, max_shots):
+            trimmed.append(boundaries[int(round(i * stride))])
+        trimmed.append(boundaries[-1])
+        boundaries = trimmed
+
+    shots: list[dict[str, Any]] = []
+    for idx in range(len(boundaries) - 1):
+        start_ms = boundaries[idx]
+        end_ms = boundaries[idx + 1]
+        dur_ms = max(500, end_ms - start_ms)
+        start_s = start_ms / 1000.0
+        dur_s = dur_ms / 1000.0
+
+        clip_name = f"split_s{idx + 1}_{uuid.uuid4().hex[:8]}.mp4"
+        clip_path = ASSETS_DIR / clip_name
+        clip_args = [
+            "-ss", f"{start_s:.3f}",
+            "-t", f"{dur_s:.3f}",
+            "-i", str(video_path),
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p",
+            *(["-an"] if strip_audio else ["-c:a", "aac", "-ar", "48000", "-ac", "2"]),
+            str(clip_path),
+        ]
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, clip_args, False)
+        if code != 0 or not clip_path.is_file():
+            raise RuntimeError(f"FFmpeg 切分第 {idx + 1} 段视频失败: {err}")
+
+        # Extract crisp keyframe at 15% into the shot (avoids transition blur at frame 0)
+        kf_name = f"keyframe_s{idx + 1}_{uuid.uuid4().hex[:8]}.jpg"
+        kf_path = ASSETS_DIR / kf_name
+        kf_offset = min(0.25, dur_s * 0.15)
+        await asyncio.to_thread(
+            _run_ffmpeg_sync,
+            ["-ss", f"{kf_offset:.3f}", "-i", str(clip_path), "-frames:v", "1", "-q:v", "2", str(kf_path)],
+            False,
+        )
+
+        shots.append(
+            {
+                "index": idx + 1,
+                "start_ms": start_ms,
+                "duration_ms": dur_ms,
+                "duration_sec": max(4, min(30, int(round(dur_s)))),
+                "clip_filename": clip_name,
+                "clip_path": str(clip_path),
+                "clip_size": clip_path.stat().st_size,
+                "keyframe_filename": kf_name if kf_path.is_file() else None,
+                "keyframe_path": str(kf_path) if kf_path.is_file() else None,
+                "keyframe_size": kf_path.stat().st_size if kf_path.is_file() else 0,
+            }
+        )
+
+    return {
+        "total_duration_ms": total_ms,
+        "aspect_ratio": aspect_ratio,
+        "stripped_audio": strip_audio,
+        "extracted_audio": (
+            {"filename": audio_info[0], "path": str(audio_info[1]), "size": audio_info[2]}
+            if audio_info
+            else None
+        ),
+        "shots": shots,
+    }
+
+
 def generate_mock_image(
     title: str,
     variant_index: int = 1,
@@ -78,7 +345,6 @@ def generate_mock_image(
     img = Image.new("RGB", (w, h), c1)
     draw = ImageDraw.Draw(img)
 
-    # Vertical smooth gradient
     for y in range(h):
         t = y / max(1, h - 1)
         r = int(c1[0] + (c2[0] - c1[0]) * t)
@@ -86,23 +352,19 @@ def generate_mock_image(
         b = int(c1[2] + (c2[2] - c1[2]) * t)
         draw.line([(0, y), (w, y)], fill=(r, g, b))
 
-    # Neon street light circles & graphic lines
     cx = int(w * (0.28 + 0.14 * (variant_index % 3)))
     cy = int(h * 0.24)
     rad = int(min(w, h) * 0.22)
     draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=accent, width=4)
     draw.line([(0, int(h * 0.72)), (w, int(h * 0.62))], fill=accent, width=3)
 
-    # Stylized dancer figure silhouette in center
     fx, fy = w // 2, int(h * 0.34)
     head_r = int(min(w, h) * 0.075)
     draw.ellipse([fx - head_r, fy - head_r, fx + head_r, fy + head_r], fill=(253, 230, 138))
-    # Ponytail
     draw.polygon(
         [(fx + head_r - 4, fy - head_r // 2), (fx + head_r * 2, fy + head_r), (fx + head_r, fy + head_r + 12)],
         fill=(15, 23, 42),
     )
-    # Cropped hoodie torso
     body_w = int(min(w, h) * 0.22)
     body_h = int(h * 0.17)
     draw.rounded_rectangle(
@@ -112,7 +374,6 @@ def generate_mock_image(
         outline=(71, 85, 105),
         width=2,
     )
-    # Cargo pants
     pants_top = fy + head_r + 16 + body_h
     pants_bot = int(h * 0.86)
     draw.polygon(
@@ -127,11 +388,9 @@ def generate_mock_image(
         ],
         fill=(30, 41, 59),
     )
-    # Sneakers
     draw.rounded_rectangle([fx - body_w // 2 - 14, pants_bot - 6, fx - 8, pants_bot + 16], radius=6, fill=(248, 250, 252))
     draw.rounded_rectangle([fx + 8, pants_bot - 6, fx + body_w // 2 + 14, pants_bot + 16], radius=6, fill=(248, 250, 252))
 
-    # Top badge banner
     draw.rounded_rectangle([24, 24, w - 24, 72], radius=16, fill=(15, 23, 42))
     draw.text((40, 40), f"Muse Image 2.0 | Variant #{variant_index} ({aspect_ratio})", fill=(248, 250, 252))
     draw.rounded_rectangle([24, h - 54, int(w * 0.65), h - 42], radius=6, fill=accent)
@@ -140,19 +399,6 @@ def generate_mock_image(
     out_path = ASSETS_DIR / filename
     img.save(out_path, format="PNG", optimize=True)
     return filename, out_path, out_path.stat().st_size
-
-
-def _run_ffmpeg_sync(args: list[str]) -> tuple[int, str]:
-    ffmpeg = find_ffmpeg()
-    if not ffmpeg:
-        return 1, "FFmpeg 未安装"
-    proc = subprocess.run(
-        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", *args],
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
-    return proc.returncode, (proc.stderr or "").strip()
 
 
 async def generate_mock_video(
@@ -164,7 +410,6 @@ async def generate_mock_video(
     """Generate a real playable MP4 clip via FFmpeg (animating the locked ref image if available)."""
     ensure_dirs()
     w, h = ASPECT_DIMENSIONS.get(aspect_ratio, (540, 960))
-    # Ensure even dimensions for libx264
     w -= w % 2
     h -= h % 2
     filename = f"mock_vid_shot{shot_index}_{uuid.uuid4().hex[:8]}.mp4"
@@ -174,7 +419,6 @@ async def generate_mock_video(
     freq = tones[(shot_index - 1) % len(tones)]
 
     if ref_image_path and ref_image_path.is_file():
-        # Gentle zoom/pan effect over the chosen reference image + subtle audio track
         vf = (
             f"scale={w}:{h}:force_original_aspect_ratio=increase,"
             f"crop={w}:{h},"
@@ -217,7 +461,7 @@ async def generate_mock_video(
             str(out_path),
         ]
 
-    code, err = await asyncio.to_thread(_run_ffmpeg_sync, args)
+    code, err = await asyncio.to_thread(_run_ffmpeg_sync, args, False)
     if code != 0 or not out_path.is_file():
         raise RuntimeError(f"FFmpeg 生成演示视频失败: {err}")
     return filename, out_path, out_path.stat().st_size
@@ -226,10 +470,16 @@ async def generate_mock_video(
 async def stitch_videos_ffmpeg(
     video_paths: Sequence[Path],
     aspect_ratio: str = "9:16",
+    trim_durations_ms: Sequence[int | None] | None = None,
+    replace_audio_path: Path | None = None,
 ) -> tuple[str, Path, int]:
-    """Normalize resolution/fps/audio across clips (even from different Muse accounts) and concat into one MP4."""
+    """Normalize resolution/fps/audio, optionally beat-trim to sourceDurationMs, concat, and optionally restore BGM."""
     ensure_dirs()
-    valid = [p for p in video_paths if p and p.is_file()]
+    valid: list[tuple[Path, int | None]] = []
+    for idx, p in enumerate(video_paths):
+        if p and p.is_file():
+            trim_ms = trim_durations_ms[idx] if (trim_durations_ms and idx < len(trim_durations_ms)) else None
+            valid.append((p, trim_ms))
     if not valid:
         raise RuntimeError("没有可拼接的上游视频文件")
 
@@ -238,11 +488,56 @@ async def stitch_videos_ffmpeg(
     h -= h % 2
     filename = f"export_stitched_{uuid.uuid4().hex[:8]}.mp4"
     out_path = EXPORTS_DIR / filename
+    use_external_audio = bool(replace_audio_path and replace_audio_path.is_file())
+
+    input_args: list[str] = []
+    v_filters: list[str] = []
+    a_filters: list[str] = []
+    concat_in_av: list[str] = []
+    concat_in_v: list[str] = []
+
+    for idx, (p, trim_ms) in enumerate(valid):
+        if trim_ms and trim_ms >= 500:
+            input_args.extend(["-t", f"{trim_ms / 1000.0:.3f}"])
+        input_args.extend(["-i", str(p)])
+        v_filters.append(
+            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v{idx}]"
+        )
+        # Gentle 0.08s fade in/out at seams to prevent audio click pops
+        a_filters.append(f"[{idx}:a]aresample=48000,afade=t=in:st=0:d=0.06[a{idx}]")
+        concat_in_av.append(f"[v{idx}][a{idx}]")
+        concat_in_v.append(f"[v{idx}]")
+
+    if use_external_audio:
+        # Concatenate video-only, then mux original extracted viral BGM / voice track cleanly
+        audio_in_idx = len(valid)
+        fc = ";".join(v_filters) + (
+            f";{''.join(concat_in_v)}concat=n={len(valid)}:v=1:a=0[vout]" if len(valid) > 1 else ""
+        )
+        v_map = "[vout]" if len(valid) > 1 else "[v0]"
+        args_bgm = [
+            *input_args,
+            "-i", str(replace_audio_path),
+            "-filter_complex", fc,
+            "-map", v_map,
+            "-map", f"{audio_in_idx}:a:0",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-ar", "48000",
+            "-ac", "2",
+            "-shortest",
+            str(out_path),
+        ]
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_bgm, False)
+        if code == 0 and out_path.is_file():
+            return filename, out_path, out_path.stat().st_size
 
     if len(valid) == 1:
-        # Still normalize cleanly so output is guaranteed browser-playable H.264/AAC
         args = [
-            "-i", str(valid[0]),
+            *input_args,
             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p",
             "-c:v", "libx264",
             "-preset", "fast",
@@ -251,37 +546,20 @@ async def stitch_videos_ffmpeg(
             "-ac", "2",
             str(out_path),
         ]
-        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args)
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args, False)
         if code != 0:
-            # Fallback if input had no audio stream
-            args_no_audio = [
-                "-i", str(valid[0]),
-                "-f", "lavfi", "-t", "0.1", "-i", "anullsrc=r=48000:cl=stereo",
+            args_no_a = [
+                *input_args,
                 "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p",
-                "-c:v", "libx264", "-preset", "fast", "-c:a", "aac", "-shortest",
+                "-c:v", "libx264", "-preset", "fast", "-an",
                 str(out_path),
             ]
-            code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_no_audio)
+            code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_no_a, False)
         if code != 0:
             raise RuntimeError(f"FFmpeg 导出单段视频失败: {err}")
         return filename, out_path, out_path.stat().st_size
 
-    # Multi-clip normalized concatenation (video+audio safe: handle clips with or without audio)
-    # First attempt with audio streams; fallback to video-only concat if any clip has no audio
-    input_args: list[str] = []
-    v_filters: list[str] = []
-    concat_in_av: list[str] = []
-    concat_in_v: list[str] = []
-    for idx, p in enumerate(valid):
-        input_args.extend(["-i", str(p)])
-        v_filters.append(
-            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v{idx}]"
-        )
-        concat_in_av.append(f"[v{idx}][{idx}:a]")
-        concat_in_v.append(f"[v{idx}]")
-
-    fc_av = ";".join(v_filters) + f";{''.join(concat_in_av)}concat=n={len(valid)}:v=1:a=1[vout][aout]"
+    fc_av = ";".join(v_filters + a_filters) + f";{''.join(concat_in_av)}concat=n={len(valid)}:v=1:a=1[vout][aout]"
     args_av = [
         *input_args,
         "-filter_complex", fc_av,
@@ -295,9 +573,8 @@ async def stitch_videos_ffmpeg(
         "-ac", "2",
         str(out_path),
     ]
-    code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_av)
+    code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_av, False)
     if code != 0:
-        # Video-only concat fallback if some Muse clip has no audio stream
         fc_v = ";".join(v_filters) + f";{''.join(concat_in_v)}concat=n={len(valid)}:v=1:a=0[vout]"
         args_v = [
             *input_args,
@@ -308,7 +585,7 @@ async def stitch_videos_ffmpeg(
             "-pix_fmt", "yuv420p",
             str(out_path),
         ]
-        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_v)
+        code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_v, False)
         if code != 0:
             raise RuntimeError(f"FFmpeg 拼接视频失败: {err}")
 

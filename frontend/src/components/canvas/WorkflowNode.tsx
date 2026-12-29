@@ -76,6 +76,7 @@ function statusBadge(status: WorkflowNodeData['status']) {
 export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: WorkflowNodeProps) {
   const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
   const selectNode = useAppStore((s) => s.selectNode);
+  const expandSplitShots = useAppStore((s) => s.expandSplitShots);
   const spec = NODE_CATALOG_MAP[data.kind] || NODE_CATALOG_MAP.text;
 
   const isCompleted = data.status === 'completed';
@@ -158,6 +159,74 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
         </div>
       )}
 
+      {data.kind === 'split' && (
+        <div className="space-y-2.5">
+          {data.shots && data.shots.length > 0 ? (
+            <>
+              <div className="grid grid-cols-3 gap-1.5">
+                {data.shots.slice(0, 3).map((sh) => (
+                  <div
+                    key={sh.index}
+                    className="relative h-[68px] overflow-hidden rounded-lg border border-teal-200 bg-slate-900"
+                  >
+                    {sh.keyframe_url ? (
+                      <img src={sh.keyframe_url} alt={`镜${sh.index}`} className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-[11px] text-slate-300">
+                        镜{sh.index}
+                      </div>
+                    )}
+                    <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                      {(sh.duration_ms / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between text-[12px] text-teal-700">
+                <span className="font-medium">
+                  共 {data.shots.length} 段 · {data.detectedAspectRatio || '9:16'}
+                </span>
+                {data.extractedAudioUrl && (
+                  <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-600">
+                    已提取原声轨
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    expandSplitShots(id, 'route1_edit');
+                  }}
+                  className="rounded-lg bg-teal-600 px-2 py-1.5 text-[11.5px] font-semibold text-white hover:bg-teal-700"
+                >
+                  展开路线一(换角)
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    expandSplitShots(id, 'route2_i2v');
+                  }}
+                  className="rounded-lg border border-teal-200 bg-teal-50 px-2 py-1.5 text-[11.5px] font-semibold text-teal-700 hover:bg-teal-100"
+                >
+                  展开路线二(重绘)
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="rounded-xl border border-teal-100 bg-teal-50/50 px-3 py-2.5 text-[12.5px] leading-relaxed text-teal-800">
+              {isActive
+                ? data.statusMessage || '本地 FFmpeg 正在拆镜并抽离原声轨...'
+                : data.splitMode === 'scene'
+                  ? '按场景转场自动拆镜抽首帧 + 提取原声轨（本地 0 消耗）'
+                  : `按 ${data.segmentSeconds || 10}s 切段 + 静音防串音 + 提取原声轨（本地 0 消耗）`}
+            </div>
+          )}
+        </div>
+      )}
+
       {(data.kind === 'asset' || data.kind === 'image' || data.kind === 'pick') && (
         <div className="space-y-2.5">
           {data.kind === 'pick' && data.candidates && data.candidates.length > 1 && isApproval ? (
@@ -181,6 +250,11 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
           ) : data.previewUrl ? (
             <div className="relative h-[118px] overflow-hidden rounded-xl border border-slate-100 bg-slate-900">
               <img src={data.previewUrl} alt={data.title} className="h-full w-full object-cover" />
+              {data.kind === 'asset' && data.outputVideoUrl && (
+                <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-indigo-600/90 px-2.5 py-0.5 text-[11px] font-medium text-white">
+                  <Film className="h-3 w-3" /> 参考视频
+                </span>
+              )}
               {data.candidates && data.candidates.length > 1 && (
                 <span className="absolute right-2 top-2 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
                   {data.candidates.length} 张候选
@@ -355,10 +429,17 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
             <span className="truncate">{footerLabel}</span>
           </span>
           {data.kind === 'image' && (
-            <span className="shrink-0 text-slate-400">{data.candidateCount || 2}张 · {data.aspectRatio || '9:16'}</span>
+            <span className="shrink-0 text-slate-400">
+              {data.segmentIndex ? `镜${data.segmentIndex} · ` : ''}
+              {data.candidateCount || 2}张 · {data.aspectRatio || '9:16'}
+            </span>
           )}
           {data.kind === 'video' && (
-            <span className="shrink-0 text-slate-400">{data.duration || 10}s · {data.aspectRatio || '9:16'}</span>
+            <span className="shrink-0 text-slate-400">
+              {data.videoMode === 'edit' ? '编辑 · ' : ''}
+              {data.segmentIndex ? `镜${data.segmentIndex} · ` : ''}
+              {data.duration || 10}s · {data.aspectRatio || '9:16'}
+            </span>
           )}
         </div>
       )}

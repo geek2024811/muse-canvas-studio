@@ -28,11 +28,26 @@ export const NODE_CATALOG: NodeCatalogItem[] = [
     kind: 'asset',
     name: '参考图 / 素材',
     shortTag: '素材',
-    description: '上传本地参考图或视频，连接至 AI 视频/AI 出图作为输入',
+    description: '上传本地参考图、原爆款视频或音频，连接至拆镜/出图/AI视频',
     tagClass: 'bg-indigo-500 text-white',
     minimapColor: '#6366F1',
     defaultData: {
       title: '本地参考素材',
+    },
+  },
+  {
+    kind: 'split',
+    name: '视频拆镜 / 切段',
+    shortTag: '拆镜',
+    description: '本地 FFmpeg 免费按 10–15s 切段或按转场拆镜抽首帧，静音防串音并提取原声轨',
+    tagClass: 'bg-teal-600 text-white',
+    minimapColor: '#0D9488',
+    defaultData: {
+      title: '原片拆镜与去声预处理',
+      splitMode: 'segment',
+      segmentSeconds: 10,
+      sceneThreshold: 0.25,
+      stripAudio: true,
     },
   },
   {
@@ -331,6 +346,205 @@ export function createStreetDanceTemplate(): {
     { id: 'e_vid3_exp', source: 'node_vid_3', target: 'node_export_1', type: 'default' },
   ];
 
+  return { nodes, edges };
+}
+
+/** Route 1: Direct Video Character Swap / Style Transfer (@Video1 + @Image1 edit mode) */
+export function createViralSwapTemplate(): {
+  nodes: Node<WorkflowNodeData>[];
+  edges: Edge[];
+} {
+  const nodes: Node<WorkflowNodeData>[] = [
+    {
+      id: 'vs_src_vid',
+      type: 'workflowNode',
+      position: { x: 40, y: 80 },
+      data: {
+        kind: 'asset',
+        title: '原爆款视频 (上传 MP4)',
+        prompt: '点击右侧抽屉上传你要复刻的爆款原视频（≤15s 可整段直换，长片由拆镜自动切段多号并行）',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vs_char_img',
+      type: 'workflowNode',
+      position: { x: 40, y: 310 },
+      data: {
+        kind: 'asset',
+        title: '新主角定妆参考图',
+        prompt: '上传清晰的正面单人参考图作为 @Image1（避免拼图四视图）',
+        previewUrl: DEMO_STREET_POSTER_1,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vs_split',
+      type: 'workflowNode',
+      position: { x: 390, y: 80 },
+      data: {
+        kind: 'split',
+        title: '切段与静音防串音 (0消耗)',
+        splitMode: 'segment',
+        segmentSeconds: 10,
+        sceneThreshold: 0.25,
+        stripAudio: true,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vs_edit_vid',
+      type: 'workflowNode',
+      position: { x: 750, y: 180 },
+      data: {
+        kind: 'video',
+        title: '视频直换主角 · 第 1 段 (edit)',
+        prompt:
+          '@Video1 是输入视频。把 @Video1 中的原主角完整替换为 @Image1 的新主角，彻底清除原脸型与服装特征；严格保留 @Video1 的运镜轨迹、镜头角度、肢体动作节奏与场景环境不变。',
+        aspectRatio: '9:16',
+        duration: 10,
+        videoMode: 'edit',
+        segmentIndex: 1,
+        model: 'muse-video-2.0',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vs_export',
+      type: 'workflowNode',
+      position: { x: 1120, y: 180 },
+      data: {
+        kind: 'export',
+        title: '复刻成片拼接 + 回填原声',
+        prompt: '按原片节奏卡拍拼接全部换角片段，并自动回填原爆款音频 / BGM',
+        stitchMode: 'concat_normalize',
+        trimToSourceDuration: true,
+        restoreOriginalAudio: true,
+        status: 'idle',
+      },
+    },
+  ];
+  const edges: Edge[] = [
+    { id: 'vs_e1', source: 'vs_src_vid', target: 'vs_split', type: 'default' },
+    { id: 'vs_e2', source: 'vs_split', target: 'vs_edit_vid', type: 'default' },
+    { id: 'vs_e3', source: 'vs_char_img', target: 'vs_edit_vid', type: 'default' },
+    { id: 'vs_e4', source: 'vs_edit_vid', target: 'vs_export', type: 'default' },
+  ];
+  return { nodes, edges };
+}
+
+/** Route 2: Scene Split -> Composition-locked Keyframe Repaint -> Pick Gate -> I2V */
+export function createViralRemakeI2VTemplate(): {
+  nodes: Node<WorkflowNodeData>[];
+  edges: Edge[];
+} {
+  const nodes: Node<WorkflowNodeData>[] = [
+    {
+      id: 'vr_src_vid',
+      type: 'workflowNode',
+      position: { x: 30, y: 70 },
+      data: {
+        kind: 'asset',
+        title: '原爆款视频 (上传 MP4)',
+        prompt: '上传多镜快切或需换人又换景的原爆款视频',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_char_img',
+      type: 'workflowNode',
+      position: { x: 30, y: 300 },
+      data: {
+        kind: 'asset',
+        title: '新主角锚点图',
+        prompt: '上传新主角单人清晰正面照，锁死人脸与服装',
+        previewUrl: DEMO_STREET_POSTER_1,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_split',
+      type: 'workflowNode',
+      position: { x: 375, y: 70 },
+      data: {
+        kind: 'split',
+        title: '按转场拆镜抽首帧 (0消耗)',
+        splitMode: 'scene',
+        segmentSeconds: 8,
+        sceneThreshold: 0.25,
+        stripAudio: true,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_repaint',
+      type: 'workflowNode',
+      position: { x: 725, y: 170 },
+      data: {
+        kind: 'image',
+        title: '锁机位重绘新首帧 · 镜头 1',
+        prompt:
+          '严格保持 @Image1 的镜头构图、景别角度与人物动作姿势，将画面人物完整替换为 @Image2 的新主角并升级为电影感高画质，彻底去除原水印与字幕。',
+        aspectRatio: '9:16',
+        candidateCount: 2,
+        segmentIndex: 1,
+        model: 'muse-image-2.0',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_pick',
+      type: 'workflowNode',
+      position: { x: 1075, y: 170 },
+      data: {
+        kind: 'pick',
+        title: '首帧选图把关 (防穿帮)',
+        prompt: '先核验重绘首帧人脸、服装与构图，确认零穿帮再放行下游视频生成',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_vid',
+      type: 'workflowNode',
+      position: { x: 1425, y: 170 },
+      data: {
+        kind: 'video',
+        title: '首帧锁死图生视频 · 镜头 1',
+        prompt: '以 @Image1 为起始首帧自然动起来，保持人物五官与服装高度一致，运镜流畅电影质感。',
+        aspectRatio: '9:16',
+        duration: 8,
+        videoMode: 'auto',
+        segmentIndex: 1,
+        model: 'muse-video-2.0',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'vr_export',
+      type: 'workflowNode',
+      position: { x: 1775, y: 170 },
+      data: {
+        kind: 'export',
+        title: '卡拍裁切拼接 + 原声回填',
+        prompt: '按原爆款每镜时长卡拍裁切拼接，并自动回填原片 BGM / 音轨',
+        stitchMode: 'concat_normalize',
+        trimToSourceDuration: true,
+        restoreOriginalAudio: true,
+        status: 'idle',
+      },
+    },
+  ];
+  const edges: Edge[] = [
+    { id: 'vr_e1', source: 'vr_src_vid', target: 'vr_split', type: 'default' },
+    { id: 'vr_e2', source: 'vr_split', target: 'vr_repaint', type: 'default' },
+    { id: 'vr_e3', source: 'vr_char_img', target: 'vr_repaint', type: 'default' },
+    { id: 'vr_e4', source: 'vr_repaint', target: 'vr_pick', type: 'default' },
+    { id: 'vr_e5', source: 'vr_pick', target: 'vr_vid', type: 'default' },
+    { id: 'vr_e6', source: 'vr_vid', target: 'vr_export', type: 'default' },
+  ];
   return { nodes, edges };
 }
 

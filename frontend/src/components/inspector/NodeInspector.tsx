@@ -23,6 +23,7 @@ export function NodeInspector() {
   const deleteNode = useAppStore((s) => s.deleteNode);
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
   const approvePick = useAppStore((s) => s.approvePick);
+  const expandSplitShots = useAppStore((s) => s.expandSplitShots);
   const currentProjectId = useAppStore((s) => s.currentProjectId);
   const poolConfig = useAppStore((s) => s.poolConfig);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -47,6 +48,7 @@ export function NodeInspector() {
       updateNodeData(node.id, {
         previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
         outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+        audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
         assetId: uploaded.id,
         status: 'completed',
         statusMessage: `已上传素材：${uploaded.filename}`,
@@ -156,12 +158,107 @@ export function NodeInspector() {
               <Upload className="h-4 w-4" />
               {uploading ? '上传处理中...' : '点击选择本地图片 / 视频 / 音频'}
             </button>
-            {data.previewUrl && (
-              <img
-                src={data.previewUrl}
-                alt="参考图"
-                className="max-h-52 w-full rounded-xl border border-slate-200 object-cover"
+            {data.outputVideoUrl ? (
+              <video
+                src={data.outputVideoUrl}
+                controls
+                className="max-h-56 w-full rounded-xl border border-slate-200 bg-slate-950"
               />
+            ) : (
+              data.previewUrl && (
+                <img
+                  src={data.previewUrl}
+                  alt="参考图"
+                  className="max-h-52 w-full rounded-xl border border-slate-200 object-cover"
+                />
+              )
+            )}
+          </div>
+        )}
+
+        {/* Split node settings */}
+        {data.kind === 'split' && (
+          <div className="space-y-3.5 rounded-xl border border-teal-100 bg-teal-50/40 p-3.5">
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-700">拆镜 / 切段策略</label>
+              <select
+                value={data.splitMode || 'segment'}
+                onChange={(e) => updateNodeData(node.id, { splitMode: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px] outline-none focus:border-teal-400"
+              >
+                <option value="segment">路线一：按黄金时长切段（10–15s，≤单段则整片直出）</option>
+                <option value="scene">路线二：按场景转场自动拆镜抽首帧（锁机位重绘）</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block text-[12.5px] font-semibold text-slate-600">
+                  单段目标秒数 (4-28s)
+                </label>
+                <input
+                  type="number"
+                  min={4}
+                  max={28}
+                  value={data.segmentSeconds || 10}
+                  onChange={(e) =>
+                    updateNodeData(node.id, {
+                      segmentSeconds: Math.max(4, Math.min(28, Number(e.target.value) || 10)),
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px]"
+                />
+              </div>
+              {data.splitMode === 'scene' && (
+                <div>
+                  <label className="mb-1 block text-[12.5px] font-semibold text-slate-600">
+                    切镜灵敏度 (0.1-0.5)
+                  </label>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.1}
+                    max={0.5}
+                    value={data.sceneThreshold ?? 0.25}
+                    onChange={(e) =>
+                      updateNodeData(node.id, { sceneThreshold: Number(e.target.value) || 0.25 })
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13px]"
+                  />
+                </div>
+              )}
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-slate-700">
+              <input
+                type="checkbox"
+                checked={data.stripAudio ?? true}
+                onChange={(e) => updateNodeData(node.id, { stripAudio: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-teal-600"
+              />
+              <span>输出静音参考片段（防串音，同时保留原声轨供导出回填）</span>
+            </label>
+
+            {data.shots && data.shots.length > 0 && (
+              <div className="space-y-2 border-t border-teal-100 pt-3">
+                <div className="text-[12.5px] font-semibold text-teal-800">
+                  已拆出 {data.shots.length} 段（一键在画布生成多账号并行下游节点）：
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => expandSplitShots(node.id, 'route1_edit')}
+                    className="rounded-xl bg-teal-600 px-3 py-2 text-[13px] font-semibold text-white hover:bg-teal-700"
+                  >
+                    一键展开路线一（{data.shots.length} 路并行视频直换主角）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => expandSplitShots(node.id, 'route2_i2v')}
+                    className="rounded-xl border border-teal-300 bg-white px-3 py-2 text-[13px] font-semibold text-teal-700 hover:bg-teal-50"
+                  >
+                    一键展开路线二（{data.shots.length} 组重绘首帧 → 选图 → 图生视频）
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -183,13 +280,13 @@ export function NodeInspector() {
 
         {/* Image params */}
         {data.kind === 'image' && (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
               <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">输出画幅</label>
               <select
                 value={data.aspectRatio || '9:16'}
                 onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] outline-none focus:border-blue-400"
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
               >
                 {ASPECT_RATIOS.map((r) => (
                   <option key={r} value={r}>
@@ -199,19 +296,32 @@ export function NodeInspector() {
               </select>
             </div>
             <div>
-              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
-                候选图数量
-              </label>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">候选数</label>
               <select
                 value={data.candidateCount || 2}
                 onChange={(e) =>
                   updateNodeData(node.id, { candidateCount: Number(e.target.value) })
                 }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] outline-none focus:border-blue-400"
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
               >
                 {[1, 2, 3, 4].map((n) => (
                   <option key={n} value={n}>
-                    {n} 张候选
+                    {n} 张
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">取拆镜帧</label>
+              <select
+                value={data.segmentIndex || 0}
+                onChange={(e) => updateNodeData(node.id, { segmentIndex: Number(e.target.value) })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
+              >
+                <option value={0}>不指定</option>
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                  <option key={n} value={n}>
+                    第 {n} 镜
                   </option>
                 ))}
               </select>
@@ -221,49 +331,77 @@ export function NodeInspector() {
 
         {/* Video params */}
         {data.kind === 'video' && (
-          <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">画幅</label>
-              <select
-                value={data.aspectRatio || '9:16'}
-                onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
-              >
-                {ASPECT_RATIOS.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">画幅</label>
+                <select
+                  value={data.aspectRatio || '9:16'}
+                  onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
+                >
+                  {ASPECT_RATIOS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">时长 (秒)</label>
+                <input
+                  type="number"
+                  min={4}
+                  max={30}
+                  value={data.duration || 10}
+                  onChange={(e) =>
+                    updateNodeData(node.id, {
+                      duration: Math.max(4, Math.min(30, Number(e.target.value) || 10)),
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] outline-none focus:border-blue-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">模式</label>
+                <select
+                  value={data.videoMode || 'auto'}
+                  onChange={(e) => updateNodeData(node.id, { videoMode: e.target.value as any })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
+                >
+                  <option value="auto">智能生成</option>
+                  <option value="edit">编辑换角 (edit)</option>
+                  <option value="extend">续拍结尾 (extend)</option>
+                </select>
+              </div>
             </div>
-            <div>
-              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
-                时长 (秒)
+            <div className="grid grid-cols-2 items-center gap-2.5">
+              <div>
+                <label className="mb-1 block text-[12.5px] font-semibold text-slate-600">
+                  绑定拆镜段号 (@Video1)
+                </label>
+                <select
+                  value={data.segmentIndex || 0}
+                  onChange={(e) => updateNodeData(node.id, { segmentIndex: Number(e.target.value) })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[13px]"
+                >
+                  <option value={0}>自动 / 整条原视频</option>
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <option key={n} value={n}>
+                      拆镜第 {n} 段
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="mt-4 flex cursor-pointer items-center gap-2 text-[12.5px] text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={Boolean(data.stripRefAudio)}
+                  onChange={(e) => updateNodeData(node.id, { stripRefAudio: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                <span>直发原片时自动静音</span>
               </label>
-              <input
-                type="number"
-                min={4}
-                max={30}
-                value={data.duration || 10}
-                onChange={(e) =>
-                  updateNodeData(node.id, {
-                    duration: Math.max(4, Math.min(30, Number(e.target.value) || 10)),
-                  })
-                }
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] outline-none focus:border-blue-400"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">模式</label>
-              <select
-                value={data.videoMode || 'auto'}
-                onChange={(e) => updateNodeData(node.id, { videoMode: e.target.value as any })}
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
-              >
-                <option value="auto">智能生成</option>
-                <option value="edit">编辑原片</option>
-                <option value="extend">续拍结尾</option>
-              </select>
             </div>
           </div>
         )}
@@ -429,6 +567,30 @@ export function NodeInspector() {
                 <option value="concat_normalize">FFmpeg 自动拼接成片 + 打包原件 ZIP</option>
                 <option value="zip_only">仅打包全部原件（图片/视频/文稿）</option>
               </select>
+            </div>
+            <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={Boolean(data.trimToSourceDuration)}
+                  onChange={(e) =>
+                    updateNodeData(node.id, { trimToSourceDuration: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                />
+                <span>卡拍裁切对齐原片每镜时长</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={Boolean(data.restoreOriginalAudio)}
+                  onChange={(e) =>
+                    updateNodeData(node.id, { restoreOriginalAudio: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                />
+                <span>回填原爆款音频 / BGM 音轨</span>
+              </label>
             </div>
             {data.exportVideoUrl && (
               <div className="space-y-2.5">

@@ -10,10 +10,13 @@ from typing import Any
 from ..db import database as db
 from ..media.processor import (
     create_export_zip,
+    extract_audio_track,
     file_to_data_url,
     generate_mock_image,
     generate_mock_video,
+    prepare_video_ref_data_url,
     resolve_local_media_path,
+    split_video_into_shots,
     stitch_videos_ffmpeg,
 )
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
@@ -352,6 +355,10 @@ class WorkflowOrchestrator:
         candidates: list[dict[str, Any]] = []
         video_paths: list[Path] = []
         video_urls: list[str] = []
+        video_durations_ms: list[int | None] = []
+        audio_paths: list[Path] = []
+        extracted_audio_paths: list[Path] = []
+        shots: list[dict[str, Any]] = []
 
         for pid in parent_ids:
             out = ctx.node_outputs.get(pid) or {}
@@ -367,8 +374,15 @@ class WorkflowOrchestrator:
                 image_urls.append(out["preview_url"])
             if out.get("video_path"):
                 video_paths.append(Path(out["video_path"]))
+                video_durations_ms.append(out.get("source_duration_ms"))
             if out.get("video_url"):
                 video_urls.append(out["video_url"])
+            if out.get("audio_path"):
+                audio_paths.append(Path(out["audio_path"]))
+            if out.get("extracted_audio_path"):
+                extracted_audio_paths.append(Path(out["extracted_audio_path"]))
+            if out.get("shots"):
+                shots.extend(out["shots"])
 
         return {
             "text": "\n\n".join(t for t in texts if t),
@@ -377,6 +391,10 @@ class WorkflowOrchestrator:
             "candidates": candidates,
             "video_paths": video_paths,
             "video_urls": video_urls,
+            "video_durations_ms": video_durations_ms,
+            "audio_paths": audio_paths,
+            "extracted_audio_paths": extracted_audio_paths,
+            "shots": shots,
         }
 
     async def _run_single_node(
@@ -420,16 +438,18 @@ class WorkflowOrchestrator:
                 )
                 return nid
 
-            # 2. LOCAL REFERENCE ASSET
+            # 2. LOCAL REFERENCE ASSET (Image / Video / Audio)
             if kind == "asset":
                 preview_url = data.get("previewUrl")
                 video_url = data.get("outputVideoUrl")
+                audio_url = data.get("audioUrl")
                 local_img = resolve_local_media_path(preview_url)
                 local_vid = resolve_local_media_path(video_url)
+                local_aud = resolve_local_media_path(audio_url)
                 out: dict[str, Any] = {}
                 if preview_url:
                     out["preview_url"] = preview_url
-                if local_img:
+                if local_img and not local_vid:
                     out["image_path"] = str(local_img)
                     out["candidates"] = [
                         {"id": f"asset_{nid}", "url": preview_url, "kind": "image", "label": title}
@@ -437,9 +457,120 @@ class WorkflowOrchestrator:
                 if local_vid:
                     out["video_path"] = str(local_vid)
                     out["video_url"] = video_url
+                if local_aud:
+                    out["audio_path"] = str(local_aud)
                 ctx.node_outputs[nid] = out
                 ctx.completed_ids.add(nid)
                 await self._emit_node(ctx, node, "completed", progress=100, output=out)
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 2.5 VIDEO SPLIT / SHOT DECONSTRUCTION (Local FFmpeg, 0 API quota)
+            if kind == "split":
+                split_mode = data.get("splitMode") or "segment"
+                seg_sec = max(4, min(28, int(data.get("segmentSeconds") or 10)))
+                scene_thresh = float(data.get("sceneThreshold") or 0.25)
+                strip_audio = bool(data.get("stripAudio", True))
+                src_video = upstream["video_paths"][0] if upstream["video_paths"] else None
+
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "running",
+                    progress=25,
+                    status_message="FFmpeg 正在本地免费拆镜切段、抽首帧并剥离原声轨...",
+                )
+                await self._emit_run(
+                    ctx,
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="正在使用本地 FFmpeg 拆解原爆款视频（0 配额消耗）...",
+                )
+
+                # In mock mode with no uploaded video yet, generate a real demo source clip so users can test immediately
+                if not src_video:
+                    if ctx.mode == "mock":
+                        _, demo_p, _ = await generate_mock_video(
+                            shot_index=1,
+                            aspect_ratio=data.get("aspectRatio") or "9:16",
+                            clip_seconds=6.0,
+                        )
+                        src_video = demo_p
+                    else:
+                        raise RuntimeError("请先在上游「参考图 / 素材」节点上传一个原爆款视频（MP4/MOV）")
+
+                split_res = await split_video_into_shots(
+                    video_path=src_video,
+                    mode=split_mode,
+                    segment_seconds=seg_sec,
+                    scene_threshold=scene_thresh,
+                    strip_audio=strip_audio,
+                    max_shots=8,
+                )
+
+                extracted_audio_url = None
+                extracted_audio_path = None
+                if split_res.get("extracted_audio"):
+                    ea = split_res["extracted_audio"]
+                    ea_asset = await db.create_asset("audio", ea["filename"], ea["path"], ea["size"], ctx.project_id, nid)
+                    extracted_audio_url = ea_asset["url"]
+                    extracted_audio_path = ea["path"]
+
+                formatted_shots: list[dict[str, Any]] = []
+                for s in split_res["shots"]:
+                    clip_asset = await db.create_asset(
+                        "video", s["clip_filename"], s["clip_path"], s["clip_size"], ctx.project_id, nid
+                    )
+                    kf_url = None
+                    if s.get("keyframe_filename") and s.get("keyframe_path"):
+                        kf_asset = await db.create_asset(
+                            "image", s["keyframe_filename"], s["keyframe_path"], s["keyframe_size"], ctx.project_id, nid
+                        )
+                        kf_url = kf_asset["url"]
+                    formatted_shots.append(
+                        {
+                            "index": s["index"],
+                            "start_ms": s["start_ms"],
+                            "duration_ms": s["duration_ms"],
+                            "duration_sec": s["duration_sec"],
+                            "video_url": clip_asset["url"],
+                            "video_path": s["clip_path"],
+                            "keyframe_url": kf_url,
+                            "keyframe_path": s.get("keyframe_path"),
+                        }
+                    )
+
+                first_kf = formatted_shots[0]["keyframe_url"] if formatted_shots else None
+                out = {
+                    "shots": formatted_shots,
+                    "preview_url": first_kf,
+                    "extracted_audio_url": extracted_audio_url,
+                    "extracted_audio_path": extracted_audio_path,
+                    "detected_aspect_ratio": split_res["aspect_ratio"],
+                    "total_duration_ms": split_res["total_duration_ms"],
+                    "video_path": formatted_shots[0]["video_path"] if formatted_shots else None,
+                    "video_url": formatted_shots[0]["video_url"] if formatted_shots else None,
+                    "source_duration_ms": formatted_shots[0]["duration_ms"] if formatted_shots else None,
+                }
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    status_message=f"拆解完成：共 {len(formatted_shots)} 段（{split_res['total_duration_ms']/1000:.1f}s · {split_res['aspect_ratio']}）",
+                    output={
+                        "shots": [
+                            {k: v for k, v in sh.items() if not k.endswith("_path")}
+                            for sh in formatted_shots
+                        ],
+                        "preview_url": first_kf,
+                        "extracted_audio_url": extracted_audio_url,
+                        "detected_aspect_ratio": split_res["aspect_ratio"],
+                        "total_duration_ms": split_res["total_duration_ms"],
+                    },
+                )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                 return nid
 
@@ -545,7 +676,20 @@ class WorkflowOrchestrator:
                             mock_pool.release(acc)
                     else:
                         async with image_queue_sem:
-                            ref_urls = [file_to_data_url(p) for p in upstream["image_paths"][:4]]
+                            # Route 2 support: if upstream split node exists, place selected shot keyframe as @Image1 (lock framing)
+                            ordered_imgs: list[Path] = []
+                            seg_idx = int(data.get("segmentIndex") or 0)
+                            if upstream["shots"]:
+                                target_shot = next(
+                                    (s for s in upstream["shots"] if s["index"] == (seg_idx or 1)),
+                                    upstream["shots"][0],
+                                )
+                                if target_shot.get("keyframe_path"):
+                                    ordered_imgs.append(Path(target_shot["keyframe_path"]))
+                            for p in upstream["image_paths"]:
+                                if p not in ordered_imgs:
+                                    ordered_imgs.append(p)
+                            ref_urls = [file_to_data_url(p) for p in ordered_imgs[:6]]
 
                             async def on_img_poll(tinfo: dict[str, Any]) -> None:
                                 prog = int(tinfo.get("progress") or 20)
@@ -694,13 +838,36 @@ class WorkflowOrchestrator:
                 )
                 return nid
 
-            # 6. AI VIDEO GENERATION (Multi-Account Parallel vs Single-Account Queueing)
+            # 6. AI VIDEO GENERATION (Route 1 @Video1+@Image1 Edit & Route 2 I2V, Multi-Account Parallel)
             if kind == "video":
                 aspect = data.get("aspectRatio") or "9:16"
                 duration = max(4, min(30, int(data.get("duration") or 10)))
                 video_mode = data.get("videoMode") or "auto"
+                strip_ref_audio = bool(data.get("stripRefAudio", False))
+                seg_idx = int(data.get("segmentIndex") or 0)
                 prompt = (data.get("prompt") or f"以 @Image1 为主角生成 {duration} 秒高清视频").strip()
                 ref_img_path = upstream["image_paths"][0] if upstream["image_paths"] else None
+
+                # Resolve optional reference video (@Video1): either specific segment from upstream split node or whole video asset
+                ref_vid_path: Path | None = None
+                source_duration_ms: int | None = data.get("sourceDurationMs")
+                if upstream["shots"]:
+                    chosen_shot = next(
+                        (s for s in upstream["shots"] if s["index"] == (seg_idx or 1)),
+                        upstream["shots"][0],
+                    )
+                    if chosen_shot.get("video_path"):
+                        ref_vid_path = Path(chosen_shot["video_path"])
+                    source_duration_ms = chosen_shot.get("duration_ms") or source_duration_ms
+                    if not data.get("duration") and chosen_shot.get("duration_sec"):
+                        duration = chosen_shot["duration_sec"]
+                elif upstream["video_paths"]:
+                    ref_vid_path = upstream["video_paths"][0]
+                    if upstream["video_durations_ms"] and upstream["video_durations_ms"][0]:
+                        source_duration_ms = upstream["video_durations_ms"][0]
+
+                # Auto-enable edit mode when upstream reference video is attached and mode is 'auto'
+                effective_video_mode = "edit" if (ref_vid_path and video_mode == "auto") else video_mode
 
                 if ctx.mode == "mock":
                     if not mock_pool.has_free():
@@ -717,7 +884,11 @@ class WorkflowOrchestrator:
                         if ctx.cancel_event.is_set():
                             await self._emit_node(ctx, node, "cancelled")
                             return nid
-                        muse_reply = f"Muse: 收到参考图，我来按 {aspect}、约 {duration} 秒一镜到底生成这段视频。"
+                        muse_reply = (
+                            f"Muse: 收到参考视频 @Video1 与主角图 @Image1，按 {aspect} · {duration}s 执行人物替换编辑（edit）..."
+                            if ref_vid_path
+                            else f"Muse: 收到参考图，我来按 {aspect}、约 {duration} 秒一镜到底生成这段视频。"
+                        )
                         await self._emit_node(
                             ctx,
                             node,
@@ -737,7 +908,7 @@ class WorkflowOrchestrator:
                             if ctx.cancel_event.is_set():
                                 await self._emit_node(ctx, node, "cancelled")
                                 return nid
-                            await asyncio.sleep(0.95)
+                            await asyncio.sleep(0.85)
                             await self._emit_node(
                                 ctx,
                                 node,
@@ -748,7 +919,7 @@ class WorkflowOrchestrator:
                             )
 
                         fname, fpath, fsize = await generate_mock_video(
-                            shot_index=shot_index or 1,
+                            shot_index=seg_idx or shot_index or 1,
                             aspect_ratio=aspect,
                             ref_image_path=ref_img_path,
                             clip_seconds=2.5,
@@ -758,6 +929,7 @@ class WorkflowOrchestrator:
                             "video_url": asset["url"],
                             "video_path": str(fpath),
                             "text": prompt,
+                            "source_duration_ms": source_duration_ms,
                         }
                         ctx.node_outputs[nid] = out
                         ctx.completed_ids.add(nid)
@@ -767,8 +939,8 @@ class WorkflowOrchestrator:
                             "completed",
                             progress=100,
                             account_label=acc_label,
-                            status_message="视频分镜生成完成",
-                            output={"video_url": asset["url"]},
+                            status_message="视频成片生成完成",
+                            output={"video_url": asset["url"], "source_duration_ms": source_duration_ms},
                         )
                         await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                         return nid
@@ -791,13 +963,28 @@ class WorkflowOrchestrator:
                         await self._emit_node(ctx, node, "cancelled")
                         return nid
 
-                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:4]]
+                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:6]]
+                    ref_video_data_urls: list[str] | None = None
+                    if ref_vid_path and ref_vid_path.is_file():
+                        ref_video_data_urls = [
+                            await prepare_video_ref_data_url(ref_vid_path, strip_audio=strip_ref_audio)
+                        ]
+                    ref_audio_data_urls = (
+                        [file_to_data_url(p) for p in upstream["audio_paths"][:2]]
+                        if upstream["audio_paths"]
+                        else None
+                    )
+
                     await self._emit_node(
                         ctx,
                         node,
                         "running",
                         progress=15,
-                        status_message=f"Muse: 已提交 {aspect} / {duration}s 视频任务至多账号池...",
+                        status_message=(
+                            f"Muse: 已提交 @Video1 参考视频编辑任务（{aspect} / {duration}s / {effective_video_mode}）..."
+                            if ref_video_data_urls
+                            else f"Muse: 已提交 {aspect} / {duration}s 视频任务至多账号池..."
+                        ),
                     )
                     await self._emit_run(
                         ctx,
@@ -826,7 +1013,7 @@ class WorkflowOrchestrator:
                                 upstream_task_id=tinfo.get("id"),
                             )
                         elif st in ("processing", "running"):
-                            bubble = msg or f"Muse: 收到参考图，正在生成 {aspect} · {duration}s 视频片段..."
+                            bubble = msg or f"Muse: 收到参考素材，正在生成 {aspect} · {duration}s 视频片段..."
                             await self._emit_node(
                                 ctx,
                                 node,
@@ -848,8 +1035,10 @@ class WorkflowOrchestrator:
                         prompt=prompt,
                         duration=duration,
                         aspect_ratio=aspect,
-                        video_mode=video_mode,
+                        video_mode=effective_video_mode,
                         ref_data_urls=ref_data_urls or None,
+                        ref_video_data_urls=ref_video_data_urls,
+                        ref_audio_data_urls=ref_audio_data_urls,
                         model=data.get("model") or "muse-video-2.0",
                         account_id=data.get("accountId"),
                         cancel_event=ctx.cancel_event,
@@ -857,7 +1046,12 @@ class WorkflowOrchestrator:
                     )
                     asset = await db.create_asset("video", fname, str(fpath), fsize, ctx.project_id, nid)
                     acc_name = account_labels.get(acc_id or "", acc_id or "Muse 账号池")
-                    out = {"video_url": asset["url"], "video_path": str(fpath), "text": prompt}
+                    out = {
+                        "video_url": asset["url"],
+                        "video_path": str(fpath),
+                        "text": prompt,
+                        "source_duration_ms": source_duration_ms,
+                    }
                     ctx.node_outputs[nid] = out
                     ctx.completed_ids.add(nid)
                     await self._emit_node(
@@ -868,7 +1062,7 @@ class WorkflowOrchestrator:
                         account_id=acc_id,
                         account_label=acc_name,
                         status_message="视频成片已拉取到本地",
-                        output={"video_url": asset["url"]},
+                        output={"video_url": asset["url"], "source_duration_ms": source_duration_ms},
                     )
                     await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                     return nid
@@ -950,8 +1144,39 @@ body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc
                         if p_node["id"] in parent_ids and (p_node.get("data") or {}).get("aspectRatio"):
                             export_ratio = p_node["data"]["aspectRatio"]
                             break
+                    # Optional beat-trimming & original viral audio/BGM restoration
+                    trim_ms = (
+                        upstream["video_durations_ms"]
+                        if bool(data.get("trimToSourceDuration", False))
+                        else None
+                    )
+                    restore_audio_path: Path | None = None
+                    if bool(data.get("restoreOriginalAudio", False)):
+                        if upstream["audio_paths"]:
+                            restore_audio_path = upstream["audio_paths"][0]
+                        elif upstream["extracted_audio_paths"]:
+                            restore_audio_path = upstream["extracted_audio_paths"][0]
+                        else:
+                            # Search any split node output in this run for extracted original audio
+                            for src_out in ctx.node_outputs.values():
+                                if src_out.get("extracted_audio_path"):
+                                    restore_audio_path = Path(src_out["extracted_audio_path"])
+                                    break
+                            # Or extract directly from an original uploaded video asset node
+                            if not restore_audio_path:
+                                for gn in ctx.graph.get("nodes") or []:
+                                    if (gn.get("data") or {}).get("kind") == "asset":
+                                        ao = ctx.node_outputs.get(gn["id"]) or {}
+                                        if ao.get("video_path"):
+                                            ea = await asyncio.to_thread(extract_audio_track, Path(ao["video_path"]))
+                                            if ea:
+                                                restore_audio_path = ea[1]
+                                                break
                     stitched_name, stitched_path, stitched_size = await stitch_videos_ffmpeg(
-                        upstream["video_paths"], aspect_ratio=export_ratio
+                        upstream["video_paths"],
+                        aspect_ratio=export_ratio,
+                        trim_durations_ms=trim_ms,
+                        replace_audio_path=restore_audio_path,
                     )
                     stitched_asset = await db.create_asset(
                         "export", stitched_name, str(stitched_path), stitched_size, ctx.project_id, nid

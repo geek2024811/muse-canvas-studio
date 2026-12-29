@@ -344,6 +344,16 @@ async def sync_node_runtime_to_project(
                     data["exportZipUrl"] = output["export_zip_url"]
                 if output.get("space_html"):
                     data["spaceHtml"] = output["space_html"]
+                if output.get("shots"):
+                    data["shots"] = output["shots"]
+                if output.get("extracted_audio_url"):
+                    data["extractedAudioUrl"] = output["extracted_audio_url"]
+                if output.get("detected_aspect_ratio"):
+                    data["detectedAspectRatio"] = output["detected_aspect_ratio"]
+                if output.get("total_duration_ms"):
+                    data["totalDurationMs"] = output["total_duration_ms"]
+                if output.get("source_duration_ms"):
+                    data["sourceDurationMs"] = output["source_duration_ms"]
             changed = True
             break
         if changed:

@@ -1,4 +1,4 @@
-import { Clapperboard, FilePlus2, FolderOpen, Sparkles, Trash2 } from 'lucide-react';
+import { Clapperboard, FilePlus2, FolderOpen, Repeat, Scissors, Sparkles, Trash2 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 
 export function ProjectsPage({ mode }: { mode: 'apps' | 'projects' }) {
@@ -49,6 +49,48 @@ export function ProjectsPage({ mode }: { mode: 'apps' | 'projects' }) {
                 </div>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
                   产品卖点 → AI 分镜拆解 → 商业主视觉生图 → 选图锁定 → 双路 8s 特写视频 → 广告成片导出
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => createNewProject('viral_swap')}
+                className="group rounded-2xl border border-teal-200/90 bg-white p-5 text-left shadow-xs transition hover:border-teal-500 hover:shadow-md"
+              >
+                <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-teal-50 text-teal-600">
+                  <Repeat className="h-5 w-5" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[15px] font-bold text-slate-900 group-hover:text-teal-700">
+                    爆款视频直换主角 · 路线一
+                  </span>
+                  <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-700">
+                    动作/舞蹈首选
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
+                  原爆款视频 (@Video1) + 新主角参考图 (@Image1) → FFmpeg 10s 静音切段 → 多账号并行 edit 换人 → 拼接并回填原片 BGM
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => createNewProject('viral_remake_i2v')}
+                className="group rounded-2xl border border-pink-200/90 bg-white p-5 text-left shadow-xs transition hover:border-pink-500 hover:shadow-md"
+              >
+                <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-pink-50 text-pink-600">
+                  <Scissors className="h-5 w-5" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[15px] font-bold text-slate-900 group-hover:text-pink-700">
+                    爆款拆镜重绘复刻 · 路线二
+                  </span>
+                  <span className="rounded-full bg-pink-50 px-2 py-0.5 text-[11px] font-semibold text-pink-700">
+                    换人+换景首选
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
+                  FFmpeg 按转场拆镜抽首帧 → 锁机位重绘新首帧 → 选图确认防穿帮 → 多账号图生视频 → 卡拍拼接并回填原声
                 </p>
               </button>
 

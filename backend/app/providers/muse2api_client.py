@@ -202,12 +202,14 @@ class Muse2ApiClient:
         aspect_ratio: str = "9:16",
         video_mode: str = "auto",
         ref_data_urls: list[str] | None = None,
+        ref_video_data_urls: list[str] | None = None,
+        ref_audio_data_urls: list[str] | None = None,
         model: str = "muse-video-2.0",
         account_id: str | None = None,
         cancel_event: asyncio.Event | None = None,
         on_poll: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> tuple[str, Path, int, str | None]:
-        """Submit async video task, poll until completed, download MP4 via /content endpoint."""
+        """Submit async video task (supporting @Video1 + @Image1 + @Audio1), poll until completed, download MP4."""
         ensure_dirs()
         payload: dict[str, Any] = {
             "prompt": prompt,
@@ -219,6 +221,10 @@ class Muse2ApiClient:
             payload["video_mode"] = video_mode
         if ref_data_urls:
             payload["images"] = [{"url": u} for u in ref_data_urls]
+        if ref_video_data_urls:
+            payload["videos"] = [{"url": u} for u in ref_video_data_urls]
+        if ref_audio_data_urls:
+            payload["audios"] = [{"url": u} for u in ref_audio_data_urls]
         if account_id and account_id != "auto":
             payload["account_id"] = account_id
 
