@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -931,10 +932,11 @@ class WorkflowOrchestrator:
                     if upstream["video_durations_ms"] and upstream["video_durations_ms"][0]:
                         source_duration_ms = upstream["video_durations_ms"][0]
 
-                # Adaptive duration: when autoDuration is on (or duration is unset/0), automatically match upstream clip duration (4..15s)
+                # Adaptive duration: ceil to whole seconds (4..15s) so Muse never generates shorter than source clip,
+                # allowing export's trimToSourceDuration to cut cleanly to exact millisecond sync with original audio.
                 auto_dur = bool(data.get("autoDuration", False)) or not data.get("duration")
                 if auto_dur and source_duration_ms:
-                    duration = max(4, min(15, int(round(source_duration_ms / 1000.0))))
+                    duration = max(4, min(15, int(math.ceil(source_duration_ms / 1000.0))))
                 else:
                     duration = max(4, min(30, int(data.get("duration") or 6)))
 

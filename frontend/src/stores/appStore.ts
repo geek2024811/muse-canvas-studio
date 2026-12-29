@@ -570,8 +570,23 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     get().pushHistory();
     const aspect = (splitNode.data.detectedAspectRatio as WorkflowNodeData['aspectRatio']) || '9:16';
+    // Automatically remove existing downstream nodes after this split node so user doesn't have to manually delete placeholders
+    const downstreamIds = new Set<string>();
+    const queue = [splitNodeId];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const e of edges) {
+        if (e.source === cur && !downstreamIds.has(e.target) && e.target !== splitNodeId) {
+          downstreamIds.add(e.target);
+          queue.push(e.target);
+        }
+      }
+    }
+    const baseNodes = nodes.filter((n) => !downstreamIds.has(n.id));
+    const baseEdges = edges.filter((e) => !downstreamIds.has(e.source) && !downstreamIds.has(e.target));
+
     // Try to locate an existing character image asset/pick node on the canvas to auto-wire
-    const charNode = nodes.find(
+    const charNode = baseNodes.find(
       (n) =>
         n.id !== splitNodeId &&
         (n.data.kind === 'pick' ||
@@ -601,7 +616,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 的新主角（严格换成 @Image1 的五官、发型与服装，彻底清除原脸型、旧衣服与手机状态栏）；保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
             aspectRatio: 'auto',
             autoDuration: true,
-            duration: shot.duration_sec,
+            duration: Math.max(4, Math.min(15, Math.ceil(shot.duration_ms / 1000))),
             sourceDurationMs: shot.duration_ms,
             videoMode: 'edit',
             segmentIndex: shot.index,
@@ -679,7 +694,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               prompt: '以 @Image1 为起始首帧自然连贯运动，保持主角五官与服装稳定一致。',
               aspectRatio: 'auto',
               autoDuration: true,
-              duration: shot.duration_sec,
+              duration: Math.max(4, Math.min(15, Math.ceil(shot.duration_ms / 1000))),
               sourceDurationMs: shot.duration_ms,
               videoMode: 'auto',
               segmentIndex: shot.index,
@@ -718,10 +733,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
     }
 
-    const mergedNodes = autoLayoutGraph([...nodes, ...newNodes], [...edges, ...newEdges]);
+    const mergedNodes = autoLayoutGraph([...baseNodes, ...newNodes], [...baseEdges, ...newEdges]);
     set({
       nodes: mergedNodes,
-      edges: [...edges, ...newEdges],
+      edges: [...baseEdges, ...newEdges],
       saveState: 'unsaved',
     });
     scheduleAutoSave(get);
