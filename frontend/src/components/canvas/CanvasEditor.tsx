@@ -1,0 +1,296 @@
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  Background,
+  BackgroundVariant,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+} from '@xyflow/react';
+import {
+  Crosshair,
+  Film,
+  Image as ImageIcon,
+  Play,
+  Square,
+  Upload,
+  Sparkles,
+} from 'lucide-react';
+import { NODE_CATALOG_MAP } from '../../templates/workflows';
+import { useAppStore } from '../../stores/appStore';
+import type { NodeKind, WorkflowNodeData } from '../../types/workflow';
+import { GroupNode } from './GroupNode';
+import { WorkflowNode } from './WorkflowNode';
+
+const nodeTypes = {
+  workflowNode: WorkflowNode,
+  groupNode: GroupNode,
+};
+
+function CanvasInner() {
+  const reactFlowWrapper = useRef<HTMLDivElement>(null);
+  const { screenToFlowPosition, fitView, setViewport, getZoom, zoomTo } = useReactFlow();
+
+  const nodes = useAppStore((s) => s.nodes);
+  const edges = useAppStore((s) => s.edges);
+  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const activeRun = useAppStore((s) => s.activeRun);
+  const focusRequest = useAppStore((s) => s.focusRequest);
+  const zoomPercent = useAppStore((s) => s.zoomPercent);
+
+  const onNodesChange = useAppStore((s) => s.onNodesChange);
+  const onEdgesChange = useAppStore((s) => s.onEdgesChange);
+  const onConnect = useAppStore((s) => s.onConnect);
+  const selectNode = useAppStore((s) => s.selectNode);
+  const addNode = useAppStore((s) => s.addNode);
+  const setZoomPercent = useAppStore((s) => s.setZoomPercent);
+  const locateNode = useAppStore((s) => s.locateNode);
+  const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
+  const stopWorkflowRun = useAppStore((s) => s.stopWorkflowRun);
+  const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
+
+  // Sync external zoom changes from TopBar
+  useEffect(() => {
+    const currentPct = Math.round(getZoom() * 100);
+    if (Math.abs(currentPct - zoomPercent) >= 3) {
+      zoomTo(zoomPercent / 100, { duration: 150 });
+    }
+  }, [zoomPercent, getZoom, zoomTo]);
+
+  // Fit view when locateNode is requested
+  useEffect(() => {
+    if (!focusRequest) return;
+    const target = nodes.find((n) => n.id === focusRequest.nodeId);
+    if (target) {
+      fitView({ nodes: [{ id: target.id }], padding: 0.9, duration: 400, maxZoom: 1.05 });
+    }
+  }, [focusRequest, nodes, fitView]);
+
+  // Initial gentle fitView on project switch
+  const projectId = useAppStore((s) => s.currentProjectId);
+  useEffect(() => {
+    if (!projectId) return;
+    const timer = setTimeout(() => {
+      fitView({ padding: 0.16, duration: 280, maxZoom: 0.98 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [projectId, fitView]);
+
+  // Semantic edge styling (green completed / blue dashed active / blue waiting / slate idle)
+  const styledEdges = useMemo<Edge[]>(() => {
+    const nodeMap = new Map(nodes.map((n) => [n.id, n.data]));
+    return edges.map((edge) => {
+      const src = nodeMap.get(edge.source);
+      const tgt = nodeMap.get(edge.target);
+      const srcDone = src?.status === 'completed';
+      const tgtDone = tgt?.status === 'completed';
+      const tgtActive =
+        tgt?.status === 'running' ||
+        tgt?.status === 'queued' ||
+        tgt?.status === 'waiting_approval';
+      const srcActive = src?.status === 'running' || src?.status === 'queued';
+
+      if (srcDone && tgtDone) {
+        return {
+          ...edge,
+          animated: false,
+          style: { stroke: '#22C55E', strokeWidth: 2 },
+        };
+      }
+      if (srcDone && tgtActive) {
+        return {
+          ...edge,
+          animated: true,
+          style: { stroke: '#3B82F6', strokeWidth: 2, strokeDasharray: '5 5' },
+        };
+      }
+      if (srcActive || tgt?.status === 'waiting_upstream') {
+        return {
+          ...edge,
+          animated: false,
+          style: { stroke: '#3B82F6', strokeWidth: 1.8 },
+        };
+      }
+      return {
+        ...edge,
+        animated: false,
+        style: { stroke: '#94A3B8', strokeWidth: 1.6 },
+      };
+    });
+  }, [nodes, edges]);
+
+  const onDragOver = useCallback((event: React.DragEvent) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }, []);
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      const kind = event.dataTransfer.getData('application/muse-node-kind') as NodeKind;
+      if (!kind || !NODE_CATALOG_MAP[kind]) return;
+      const position = screenToFlowPosition({
+        x: event.clientX,
+        y: event.clientY,
+      });
+      addNode(kind, position);
+    },
+    [screenToFlowPosition, addNode],
+  );
+
+  const isRunningOrPaused =
+    activeRun && (activeRun.status === 'running' || activeRun.status === 'paused');
+
+  const progressRatio =
+    activeRun && activeRun.total_nodes > 0
+      ? Math.round((activeRun.completed_nodes / activeRun.total_nodes) * 100)
+      : 0;
+
+  return (
+    <div ref={reactFlowWrapper} className="relative h-full w-full flex-1 bg-[#F6F8FC]">
+      <ReactFlow
+        nodes={nodes}
+        edges={styledEdges}
+        nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onDrop={onDrop}
+        onDragOver={onDragOver}
+        onNodeClick={(_, node) => selectNode(node.id, true)}
+        onPaneClick={() => selectNode(null, false)}
+        onMoveEnd={(_, viewport) => setZoomPercent(viewport.zoom * 100)}
+        defaultEdgeOptions={{ type: 'default' }}
+        minZoom={0.35}
+        maxZoom={1.8}
+        deleteKeyCode={['Backspace', 'Delete']}
+        fitView
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.25} color="#CBD5E1" />
+        <MiniMap
+          pannable
+          zoomable
+          position="bottom-right"
+          className="!mb-4 !mr-4 !h-[96px] !w-[152px]"
+          nodeColor={(node: Node) => {
+            const d = node.data as WorkflowNodeData | undefined;
+            return d?.kind ? NODE_CATALOG_MAP[d.kind]?.minimapColor || '#64748B' : '#64748B';
+          }}
+          maskColor="rgba(241, 245, 249, 0.65)"
+        />
+      </ReactFlow>
+
+      {/* Bottom Floating Execution Pill (matches reference screenshot) */}
+      {isRunningOrPaused && activeRun && (
+        <div className="pointer-events-auto absolute bottom-[68px] left-1/2 z-20 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-4 rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-[0_12px_32px_rgba(15,23,42,0.10)] backdrop-blur-md">
+          <div className="flex min-w-0 max-w-[300px] items-start gap-2.5">
+            <span
+              className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                activeRun.status === 'paused'
+                  ? 'bg-pink-500 animate-pulse'
+                  : 'bg-blue-500 animate-pulse'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="truncate text-[13.5px] font-semibold text-slate-800">
+                {activeRun.status === 'paused'
+                  ? `等待人工选图：${activeRun.active_node_title || '选图确认'}`
+                  : `正在执行：${activeRun.active_node_title || '调度中...'}`}
+              </div>
+              <div className="truncate text-[12.5px] text-slate-500">
+                {activeRun.active_message || '正在向 Muse 多账号池派发任务...'}
+              </div>
+            </div>
+          </div>
+
+          {/* Progress bar + fraction */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            <div className="h-2 w-24 overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="h-full rounded-full bg-blue-500 transition-all duration-300"
+                style={{ width: `${Math.max(8, progressRatio)}%` }}
+              />
+            </div>
+            <span className="whitespace-nowrap text-[12.5px] font-medium tabular-nums text-slate-600">
+              {activeRun.completed_nodes}/{activeRun.total_nodes}
+            </span>
+          </div>
+
+          {/* Controls */}
+          <div className="flex shrink-0 items-center gap-2">
+            {activeRun.status === 'paused' && activeRun.waiting_approval_node_id ? (
+              <button
+                type="button"
+                onClick={() => setPickModalNodeId(activeRun.waiting_approval_node_id!)}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-pink-500 px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:bg-pink-600"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" /> 去选图确认
+              </button>
+            ) : (
+              activeRun.active_node_id && (
+                <button
+                  type="button"
+                  onClick={() => locateNode(activeRun.active_node_id!)}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Crosshair className="h-3.5 w-3.5 shrink-0" /> 定位节点
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => stopWorkflowRun()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[12.5px] font-medium text-rose-600 hover:bg-rose-100"
+            >
+              <Square className="h-3.5 w-3.5 shrink-0 fill-current" /> 停止运行
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Floating Dark Quick-Action Dock */}
+      <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-2xl border border-slate-700/60 bg-slate-900/90 px-2.5 py-2 text-sm text-slate-100 shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onClick={() => addNode('asset', undefined, selectedNodeId)}
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[13px] font-medium text-slate-200 transition hover:bg-white/10"
+        >
+          <Upload className="h-4 w-4 shrink-0 text-indigo-300" /> 素材
+        </button>
+        <button
+          type="button"
+          onClick={() => addNode('image', undefined, selectedNodeId)}
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[13px] font-medium text-slate-200 transition hover:bg-white/10"
+        >
+          <ImageIcon className="h-4 w-4 shrink-0 text-amber-300" /> 参考图生图
+        </button>
+        <button
+          type="button"
+          onClick={() => addNode('video', undefined, selectedNodeId)}
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-[13px] font-medium text-slate-200 transition hover:bg-white/10"
+        >
+          <Film className="h-4 w-4 shrink-0 text-rose-300" /> 选素材做视频
+        </button>
+        <div className="mx-1 h-4 w-px shrink-0 bg-slate-700" />
+        <button
+          type="button"
+          disabled={Boolean(isRunningOrPaused)}
+          onClick={() => startWorkflowRun(null)}
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-500 px-3.5 py-1.5 text-[13px] font-semibold text-white transition hover:bg-blue-400 disabled:opacity-50"
+        >
+          <Play className="h-3.5 w-3.5 shrink-0 fill-current" /> 运行全画布
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function CanvasEditor() {
+  return (
+    <ReactFlowProvider>
+      <CanvasInner />
+    </ReactFlowProvider>
+  );
+}

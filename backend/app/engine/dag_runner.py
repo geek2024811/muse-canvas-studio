@@ -1,0 +1,967 @@
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from ..db import database as db
+from ..media.processor import (
+    create_export_zip,
+    file_to_data_url,
+    generate_mock_image,
+    generate_mock_video,
+    resolve_local_media_path,
+    stitch_videos_ffmpeg,
+)
+from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
+
+
+class MockAccountPool:
+    """Simulates N Muse accounts with 1 active task per account (identical to muse2api's AccountPoolManager)."""
+
+    def __init__(self, count: int):
+        self.count = max(1, count)
+        self.accounts = [f"Muse 账号 #{i + 1}" for i in range(self.count)]
+        self._queue: asyncio.Queue[str] = asyncio.Queue()
+        for acc in self.accounts:
+            self._queue.put_nowait(acc)
+
+    def has_free(self) -> bool:
+        return not self._queue.empty()
+
+    async def acquire(self) -> str:
+        return await self._queue.get()
+
+    def release(self, acc: str) -> None:
+        self._queue.put_nowait(acc)
+
+
+class RunContext:
+    def __init__(self, run_id: str, project_id: str, mode: str, graph: dict[str, Any]):
+        self.run_id = run_id
+        self.project_id = project_id
+        self.mode = mode
+        self.graph = graph
+        self.cancel_event = asyncio.Event()
+        self.subscribers: list[asyncio.Queue[dict[str, Any]]] = []
+        self.approval_events: dict[str, asyncio.Event] = {}
+        self.approval_choices: dict[str, str] = {}
+        self.node_outputs: dict[str, dict[str, Any]] = {}
+        self.completed_ids: set[str] = set()
+        self.failed_ids: set[str] = set()
+        self.task: asyncio.Task[None] | None = None
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        if q in self.subscribers:
+            self.subscribers.remove(q)
+
+    def broadcast(self, event: dict[str, Any]) -> None:
+        for q in list(self.subscribers):
+            q.put_nowait(event)
+
+
+class WorkflowOrchestrator:
+    def __init__(self) -> None:
+        self.active_runs: dict[str, RunContext] = {}
+
+    async def start_run(
+        self,
+        project_id: str,
+        graph_json: dict[str, Any],
+        mode: str | None = None,
+        target_node_id: str | None = None,
+    ) -> dict[str, Any]:
+        pool_cfg = await db.get_pool_settings()
+        effective_mode = mode or pool_cfg.get("mode", "mock")
+
+        all_nodes = [n for n in (graph_json.get("nodes") or []) if (n.get("data") or {}).get("kind") != "group"]
+        all_edges = graph_json.get("edges") or []
+
+        selected_ids = self._compute_subgraph(all_nodes, all_edges, target_node_id)
+        exec_nodes = [n for n in all_nodes if n["id"] in selected_ids]
+        exec_edges = [e for e in all_edges if e["source"] in selected_ids and e["target"] in selected_ids]
+
+        run_row = await db.create_run(project_id, effective_mode, len(exec_nodes))
+        ctx = RunContext(run_row["id"], project_id, effective_mode, {"nodes": exec_nodes, "edges": exec_edges})
+        self.active_runs[run_row["id"]] = ctx
+
+        ctx.task = asyncio.create_task(self._execute_dag(ctx, pool_cfg))
+        return run_row
+
+    async def stop_run(self, run_id: str) -> bool:
+        ctx = self.active_runs.get(run_id)
+        if not ctx:
+            return False
+        ctx.cancel_event.set()
+        for ev in ctx.approval_events.values():
+            ev.set()
+        if ctx.task and not ctx.task.done():
+            ctx.task.cancel()
+        run_row = await db.update_run(
+            run_id,
+            status="cancelled",
+            active_message="用户已手动停止运行",
+            finished_at=db.utc_now_iso(),
+        )
+        if run_row:
+            ctx.broadcast({"type": "run_update", "run": run_row})
+        return True
+
+    async def approve_pick(self, run_id: str, node_id: str, selected_candidate_id: str) -> bool:
+        ctx = self.active_runs.get(run_id)
+        if not ctx:
+            return False
+        ctx.approval_choices[node_id] = selected_candidate_id
+        ev = ctx.approval_events.get(node_id)
+        if ev:
+            ev.set()
+            return True
+        return False
+
+    def _compute_subgraph(
+        self, nodes: list[dict[str, Any]], edges: list[dict[str, Any]], target_node_id: str | None
+    ) -> set[str]:
+        all_ids = {n["id"] for n in nodes}
+        if not target_node_id or target_node_id not in all_ids:
+            return all_ids
+        parents: dict[str, list[str]] = defaultdict(list)
+        for e in edges:
+            parents[e["target"]].append(e["source"])
+        needed: set[str] = set()
+        stack = [target_node_id]
+        while stack:
+            cur = stack.pop()
+            if cur in needed or cur not in all_ids:
+                continue
+            needed.add(cur)
+            for p in parents.get(cur, []):
+                stack.append(p)
+        return needed
+
+    async def _emit_node(
+        self,
+        ctx: RunContext,
+        node: dict[str, Any],
+        status: str,
+        progress: int = 0,
+        status_message: str | None = None,
+        queue_reason: str | None = None,
+        account_id: str | None = None,
+        account_label: str | None = None,
+        error: str | None = None,
+        output: dict[str, Any] | None = None,
+        upstream_task_id: str | None = None,
+    ) -> None:
+        data = node.get("data") or {}
+        await db.upsert_node_execution(
+            run_id=ctx.run_id,
+            project_id=ctx.project_id,
+            node_id=node["id"],
+            node_title=data.get("title") or node["id"],
+            node_kind=data.get("kind") or "text",
+            status=status,
+            account_id=account_id,
+            account_label=account_label,
+            status_message=status_message,
+            queue_reason=queue_reason,
+            error=error,
+            progress=progress,
+            output=output,
+            upstream_task_id=upstream_task_id,
+        )
+        ctx.broadcast(
+            {
+                "type": "node_update",
+                "run_id": ctx.run_id,
+                "node_id": node["id"],
+                "status": status,
+                "progress": progress,
+                "status_message": status_message,
+                "queue_reason": queue_reason,
+                "account_id": account_id,
+                "account_label": account_label,
+                "error": error,
+                "output": output,
+            }
+        )
+
+    async def _emit_run(self, ctx: RunContext, **fields: Any) -> None:
+        row = await db.update_run(ctx.run_id, **fields)
+        if row:
+            ctx.broadcast({"type": "run_update", "run": row})
+
+    async def _execute_dag(self, ctx: RunContext, pool_cfg: dict[str, Any]) -> None:
+        nodes = ctx.graph["nodes"]
+        edges = ctx.graph["edges"]
+        node_map = {n["id"]: n for n in nodes}
+        parents: dict[str, list[str]] = {n["id"]: [] for n in nodes}
+        children: dict[str, list[str]] = {n["id"]: [] for n in nodes}
+        in_degree: dict[str, int] = {n["id"]: 0 for n in nodes}
+
+        for e in edges:
+            src, tgt = e["source"], e["target"]
+            if src in node_map and tgt in node_map:
+                children[src].append(tgt)
+                parents[tgt].append(src)
+                in_degree[tgt] += 1
+
+        # Initialize all nodes as waiting_upstream
+        for n in nodes:
+            await self._emit_node(ctx, n, "waiting_upstream", progress=0)
+
+        mock_pool = MockAccountPool(int(pool_cfg.get("mock_account_count") or 1))
+        muse_client = Muse2ApiClient(
+            pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
+            pool_cfg.get("muse2api_api_key", ""),
+        )
+        # Keep image tasks under muse2api's hard admission limit of 8
+        image_queue_sem = asyncio.Semaphore(6)
+        # Concurrency cap for real muse2api dispatch
+        real_concurrency = max(1, int(pool_cfg.get("muse2api_concurrency") or 3))
+        real_video_sem = asyncio.Semaphore(real_concurrency)
+
+        # Fetch live account map if using real muse2api
+        account_labels: dict[str, str] = {}
+        healthy_real_accounts = real_concurrency
+        if ctx.mode == "muse2api":
+            try:
+                acc_res = await muse_client.list_accounts()
+                accs = acc_res.get("accounts") or []
+                for a in accs:
+                    account_labels[a["id"]] = a.get("label") or a["id"]
+                live_accs = [a for a in accs if a.get("enabled", True) and a.get("ok") is not False]
+                healthy_real_accounts = max(1, len(live_accs))
+                real_video_sem = asyncio.Semaphore(min(real_concurrency, healthy_real_accounts))
+            except Exception:
+                pass
+
+        # Dynamic topological scheduling with full parallelism across ready nodes
+        pending_tasks: set[asyncio.Task[str]] = set()
+        scheduled: set[str] = set()
+        shot_counter = 0
+
+        def launch_ready() -> None:
+            nonlocal shot_counter
+            for nid, deg in in_degree.items():
+                if deg == 0 and nid not in scheduled:
+                    scheduled.add(nid)
+                    node = node_map[nid]
+                    cur_shot = 0
+                    if (node.get("data") or {}).get("kind") == "video":
+                        shot_counter += 1
+                        cur_shot = shot_counter
+                    t = asyncio.create_task(
+                        self._run_single_node(
+                            ctx=ctx,
+                            node=node,
+                            parent_ids=parents[nid],
+                            pool_cfg=pool_cfg,
+                            mock_pool=mock_pool,
+                            muse_client=muse_client,
+                            image_queue_sem=image_queue_sem,
+                            real_video_sem=real_video_sem,
+                            account_labels=account_labels,
+                            healthy_real_accounts=healthy_real_accounts,
+                            shot_index=cur_shot,
+                        )
+                    )
+                    pending_tasks.add(t)
+
+        try:
+            launch_ready()
+            while pending_tasks:
+                if ctx.cancel_event.is_set():
+                    break
+                done, pending_tasks = await asyncio.wait(pending_tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    nid = task.result()
+                    if nid in ctx.completed_ids:
+                        for child_id in children[nid]:
+                            in_degree[child_id] -= 1
+                if not ctx.failed_ids and not ctx.cancel_event.is_set():
+                    launch_ready()
+
+            if ctx.cancel_event.is_set():
+                await self._emit_run(
+                    ctx,
+                    status="cancelled",
+                    completed_nodes=len(ctx.completed_ids),
+                    finished_at=db.utc_now_iso(),
+                )
+            elif ctx.failed_ids:
+                await self._emit_run(
+                    ctx,
+                    status="failed",
+                    completed_nodes=len(ctx.completed_ids),
+                    active_message="部分节点执行失败，请检查节点错误提示",
+                    finished_at=db.utc_now_iso(),
+                )
+            else:
+                await self._emit_run(
+                    ctx,
+                    status="completed",
+                    completed_nodes=len(ctx.completed_ids),
+                    active_message="全部节点已完成，成片与素材已就绪",
+                    finished_at=db.utc_now_iso(),
+                )
+        except asyncio.CancelledError:
+            for t in pending_tasks:
+                t.cancel()
+            await self._emit_run(
+                ctx,
+                status="cancelled",
+                completed_nodes=len(ctx.completed_ids),
+                finished_at=db.utc_now_iso(),
+            )
+        except Exception as exc:
+            await self._emit_run(
+                ctx,
+                status="failed",
+                active_message=str(exc)[:200],
+                finished_at=db.utc_now_iso(),
+            )
+
+    def _collect_upstream(self, ctx: RunContext, parent_ids: list[str]) -> dict[str, Any]:
+        texts: list[str] = []
+        image_paths: list[Path] = []
+        image_urls: list[str] = []
+        candidates: list[dict[str, Any]] = []
+        video_paths: list[Path] = []
+        video_urls: list[str] = []
+
+        for pid in parent_ids:
+            out = ctx.node_outputs.get(pid) or {}
+            if out.get("text"):
+                texts.append(out["text"])
+            if out.get("candidates"):
+                candidates.extend(out["candidates"])
+            if out.get("selected_image_path"):
+                image_paths.append(Path(out["selected_image_path"]))
+            elif out.get("image_path"):
+                image_paths.append(Path(out["image_path"]))
+            if out.get("preview_url"):
+                image_urls.append(out["preview_url"])
+            if out.get("video_path"):
+                video_paths.append(Path(out["video_path"]))
+            if out.get("video_url"):
+                video_urls.append(out["video_url"])
+
+        return {
+            "text": "\n\n".join(t for t in texts if t),
+            "image_paths": image_paths,
+            "image_urls": image_urls,
+            "candidates": candidates,
+            "video_paths": video_paths,
+            "video_urls": video_urls,
+        }
+
+    async def _run_single_node(
+        self,
+        ctx: RunContext,
+        node: dict[str, Any],
+        parent_ids: list[str],
+        pool_cfg: dict[str, Any],
+        mock_pool: MockAccountPool,
+        muse_client: Muse2ApiClient,
+        image_queue_sem: asyncio.Semaphore,
+        real_video_sem: asyncio.Semaphore,
+        account_labels: dict[str, str],
+        healthy_real_accounts: int,
+        shot_index: int = 1,
+    ) -> str:
+        nid = node["id"]
+        data = node.get("data") or {}
+        kind = data.get("kind", "text")
+        title = data.get("title") or nid
+        upstream = self._collect_upstream(ctx, parent_ids)
+
+        try:
+            if ctx.cancel_event.is_set():
+                await self._emit_node(ctx, node, "cancelled")
+                return nid
+
+            # 1. TEXT INPUT
+            if kind == "text":
+                text_val = (data.get("textContent") or data.get("prompt") or "").strip()
+                out = {"text": text_val}
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(ctx, node, "completed", progress=100, output=out)
+                await self._emit_run(
+                    ctx,
+                    completed_nodes=len(ctx.completed_ids),
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="文本设定已就绪",
+                )
+                return nid
+
+            # 2. LOCAL REFERENCE ASSET
+            if kind == "asset":
+                preview_url = data.get("previewUrl")
+                video_url = data.get("outputVideoUrl")
+                local_img = resolve_local_media_path(preview_url)
+                local_vid = resolve_local_media_path(video_url)
+                out: dict[str, Any] = {}
+                if preview_url:
+                    out["preview_url"] = preview_url
+                if local_img:
+                    out["image_path"] = str(local_img)
+                    out["candidates"] = [
+                        {"id": f"asset_{nid}", "url": preview_url, "kind": "image", "label": title}
+                    ]
+                if local_vid:
+                    out["video_path"] = str(local_vid)
+                    out["video_url"] = video_url
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(ctx, node, "completed", progress=100, output=out)
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 3. AI WRITING
+            if kind == "write":
+                prompt = f"{upstream['text']}\n\n指令：{data.get('prompt') or '扩写创意脚本与分镜'}".strip()
+                await self._emit_node(
+                    ctx, node, "running", progress=25, status_message="正在调用大模型生成分镜脚本..."
+                )
+                await self._emit_run(
+                    ctx,
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="AI 写作正在扩写分镜脚本...",
+                )
+                model_sel = data.get("model") or "auto"
+                if model_sel.startswith("provider:"):
+                    _, prov_id, prov_model = model_sel.split(":", 2)
+                    provs = await db.list_external_providers(include_secret=True)
+                    prov = next((p for p in provs if p["id"] == prov_id), None)
+                    if not prov:
+                        raise RuntimeError("未找到所选外部模型供应商")
+                    text_out = await openai_compat_chat(prov["base_url"], prov["api_key"], prov_model, prompt)
+                elif ctx.mode == "mock":
+                    await asyncio.sleep(1.0)
+                    text_out = (
+                        f"【AI 扩写分镜方案】\n"
+                        f"镜头 1 (0-10s)：主角转身回眸定格，随后利落律动起舞，暖色街灯勾勒轮廓。\n"
+                        f"镜头 2 (10-20s)：低角度环绕滑步与手势互动，节奏感强。\n"
+                        f"镜头 3 (20-30s)：高能起跳落拍并贴近镜头酷飒收尾。\n\n"
+                        f"原始依据：{prompt[:120]}"
+                    )
+                else:
+                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:3]]
+                    text_out = await muse_client.chat_completion(
+                        prompt,
+                        model=model_sel,
+                        ref_data_urls=ref_data_urls,
+                        account_id=data.get("accountId"),
+                    )
+
+                out = {"text": text_out}
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx, node, "completed", progress=100, status_message="脚本扩写完成", output=out
+                )
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 4. AI IMAGE GENERATION (Multi-candidate fan-out)
+            if kind == "image":
+                n_cand = max(1, min(4, int(data.get("candidateCount") or 2)))
+                aspect = data.get("aspectRatio") or "9:16"
+                full_prompt = "\n".join(p for p in [upstream["text"], data.get("prompt") or ""] if p).strip()
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "running",
+                    progress=12,
+                    status_message=f"正在向 Muse 多账号池扇出 {n_cand} 张 {aspect} 候选图任务...",
+                )
+                await self._emit_run(
+                    ctx,
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message=f"正在并行生成 {n_cand} 张 {aspect} 候选参考图...",
+                )
+
+                candidates: list[dict[str, Any]] = []
+                cand_paths: dict[str, Path] = {}
+
+                async def gen_one_image(idx: int) -> dict[str, Any]:
+                    if ctx.mode == "mock":
+                        if not mock_pool.has_free():
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "running",
+                                progress=25,
+                                status_message=f"候选图 {idx}/{n_cand} 等待空闲账号中...",
+                            )
+                        acc = await mock_pool.acquire()
+                        try:
+                            await asyncio.sleep(1.3 + 0.35 * idx)
+                            fname, fpath, fsize = await asyncio.to_thread(
+                                generate_mock_image, title, idx, aspect
+                            )
+                            asset = await db.create_asset(
+                                "image", fname, str(fpath), fsize, ctx.project_id, nid
+                            )
+                            cand_id = f"cand_{nid}_{idx}"
+                            cand_paths[cand_id] = fpath
+                            return {
+                                "id": cand_id,
+                                "url": asset["url"],
+                                "kind": "image",
+                                "label": f"定妆方案 {idx}",
+                                "account_label": acc,
+                                "asset_id": asset["id"],
+                            }
+                        finally:
+                            mock_pool.release(acc)
+                    else:
+                        async with image_queue_sem:
+                            ref_urls = [file_to_data_url(p) for p in upstream["image_paths"][:4]]
+                            fname, fpath, fsize, acc_id = await muse_client.generate_image_async(
+                                prompt=full_prompt,
+                                aspect_ratio=aspect,
+                                ref_data_urls=ref_urls or None,
+                                model=data.get("model") or "muse-image-2.0",
+                                account_id=data.get("accountId"),
+                                cancel_event=ctx.cancel_event,
+                            )
+                            asset = await db.create_asset(
+                                "image", fname, str(fpath), fsize, ctx.project_id, nid
+                            )
+                            cand_id = f"cand_{nid}_{idx}"
+                            cand_paths[cand_id] = fpath
+                            return {
+                                "id": cand_id,
+                                "url": asset["url"],
+                                "kind": "image",
+                                "label": f"候选方案 {idx}",
+                                "account_label": account_labels.get(acc_id or "", acc_id or "自动账号池"),
+                                "asset_id": asset["id"],
+                            }
+
+                results = await asyncio.gather(*(gen_one_image(i + 1) for i in range(n_cand)))
+                candidates.extend(results)
+                first_cand = candidates[0]
+                first_path = cand_paths[first_cand["id"]]
+                out = {
+                    "text": full_prompt,
+                    "preview_url": first_cand["url"],
+                    "image_path": str(first_path),
+                    "candidates": candidates,
+                    "candidate_paths": {k: str(v) for k, v in cand_paths.items()},
+                }
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    status_message=f"已生成 {len(candidates)} 张候选图",
+                    account_label=first_cand.get("account_label"),
+                    output={
+                        "preview_url": first_cand["url"],
+                        "candidates": candidates,
+                    },
+                )
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 5. PICK CONFIRMATION (Human-in-the-Loop Gate)
+            if kind == "pick":
+                cands = upstream["candidates"]
+                cand_path_map: dict[str, str] = {}
+                for pid in parent_ids:
+                    cand_path_map.update((ctx.node_outputs.get(pid) or {}).get("candidate_paths") or {})
+
+                if not cands:
+                    # Pass through single preview if no multi-candidates
+                    out = {
+                        "text": upstream["text"],
+                        "preview_url": upstream["image_urls"][0] if upstream["image_urls"] else None,
+                        "selected_image_path": str(upstream["image_paths"][0]) if upstream["image_paths"] else None,
+                    }
+                    ctx.node_outputs[nid] = out
+                    ctx.completed_ids.add(nid)
+                    await self._emit_node(ctx, node, "completed", progress=100, output=out)
+                    await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                    return nid
+
+                ev = asyncio.Event()
+                ctx.approval_events[nid] = ev
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "waiting_approval",
+                    progress=50,
+                    status_message=f"已收到 {len(cands)} 张候选图，等待确认锁定后放行下游",
+                    output={"candidates": cands, "preview_url": cands[0]["url"]},
+                )
+                await self._emit_run(
+                    ctx,
+                    status="paused",
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="请在「选图确认」节点锁定最终参考图以放行下游视频",
+                    waiting_approval_node_id=nid,
+                )
+
+                await ev.wait()
+                if ctx.cancel_event.is_set():
+                    await self._emit_node(ctx, node, "cancelled")
+                    return nid
+
+                chosen_id = ctx.approval_choices.get(nid) or cands[0]["id"]
+                chosen = next((c for c in cands if c["id"] == chosen_id), cands[0])
+                chosen_path = cand_path_map.get(chosen["id"]) or (
+                    str(resolve_local_media_path(chosen["url"])) if resolve_local_media_path(chosen["url"]) else None
+                )
+                out = {
+                    "text": upstream["text"],
+                    "preview_url": chosen["url"],
+                    "selected_candidate_id": chosen["id"],
+                    "selected_image_path": chosen_path,
+                    "candidates": cands,
+                }
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    status_message=f"已锁定「{chosen.get('label') or '参考图'}」，放行下游分镜",
+                    output={
+                        "preview_url": chosen["url"],
+                        "selected_candidate_id": chosen["id"],
+                        "candidates": cands,
+                    },
+                )
+                await self._emit_run(
+                    ctx,
+                    status="running",
+                    completed_nodes=len(ctx.completed_ids),
+                    waiting_approval_node_id=None,
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="已锁定参考图，下游分镜开始派发...",
+                )
+                return nid
+
+            # 6. AI VIDEO GENERATION (Multi-Account Parallel vs Single-Account Queueing)
+            if kind == "video":
+                aspect = data.get("aspectRatio") or "9:16"
+                duration = max(4, min(30, int(data.get("duration") or 10)))
+                video_mode = data.get("videoMode") or "auto"
+                prompt = (data.get("prompt") or f"以 @Image1 为主角生成 {duration} 秒高清视频").strip()
+                ref_img_path = upstream["image_paths"][0] if upstream["image_paths"] else None
+
+                if ctx.mode == "mock":
+                    if not mock_pool.has_free():
+                        await self._emit_node(
+                            ctx,
+                            node,
+                            "queued",
+                            progress=5,
+                            queue_reason="等待空闲账号（同账号有前序任务正在生成中）",
+                            status_message="等待空闲账号（同账号有前序任务正在生成中）",
+                        )
+                    acc_label = await mock_pool.acquire()
+                    try:
+                        if ctx.cancel_event.is_set():
+                            await self._emit_node(ctx, node, "cancelled")
+                            return nid
+                        muse_reply = f"Muse: 收到参考图，我来按 {aspect}、约 {duration} 秒一镜到底生成这段视频。"
+                        await self._emit_node(
+                            ctx,
+                            node,
+                            "running",
+                            progress=20,
+                            account_label=acc_label,
+                            status_message=muse_reply,
+                            queue_reason=None,
+                        )
+                        await self._emit_run(
+                            ctx,
+                            active_node_id=nid,
+                            active_node_title=title,
+                            active_message=muse_reply,
+                        )
+                        for p in (42, 68, 88):
+                            if ctx.cancel_event.is_set():
+                                await self._emit_node(ctx, node, "cancelled")
+                                return nid
+                            await asyncio.sleep(0.95)
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "running",
+                                progress=p,
+                                account_label=acc_label,
+                                status_message=muse_reply,
+                            )
+
+                        fname, fpath, fsize = await generate_mock_video(
+                            shot_index=shot_index or 1,
+                            aspect_ratio=aspect,
+                            ref_image_path=ref_img_path,
+                            clip_seconds=2.5,
+                        )
+                        asset = await db.create_asset("video", fname, str(fpath), fsize, ctx.project_id, nid)
+                        out = {
+                            "video_url": asset["url"],
+                            "video_path": str(fpath),
+                            "text": prompt,
+                        }
+                        ctx.node_outputs[nid] = out
+                        ctx.completed_ids.add(nid)
+                        await self._emit_node(
+                            ctx,
+                            node,
+                            "completed",
+                            progress=100,
+                            account_label=acc_label,
+                            status_message="视频分镜生成完成",
+                            output={"video_url": asset["url"]},
+                        )
+                        await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                        return nid
+                    finally:
+                        mock_pool.release(acc_label)
+
+                # Real muse2api mode
+                if real_video_sem.locked():
+                    reason = (
+                        "等待空闲账号（同账号有前序任务正在生成中）"
+                        if healthy_real_accounts <= 1
+                        else f"等待空闲账号（当前 {healthy_real_accounts} 个并发槽位已满）"
+                    )
+                    await self._emit_node(
+                        ctx, node, "queued", progress=5, queue_reason=reason, status_message=reason
+                    )
+
+                async with real_video_sem:
+                    if ctx.cancel_event.is_set():
+                        await self._emit_node(ctx, node, "cancelled")
+                        return nid
+
+                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:4]]
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "running",
+                        progress=15,
+                        status_message=f"Muse: 已提交 {aspect} / {duration}s 视频任务至多账号池...",
+                    )
+                    await self._emit_run(
+                        ctx,
+                        active_node_id=nid,
+                        active_node_title=title,
+                        active_message=f"正在调用 muse2api 生成 {title}...",
+                    )
+
+                    async def on_video_poll(tinfo: dict[str, Any]) -> None:
+                        st = tinfo.get("status")
+                        acc_id = tinfo.get("account")
+                        acc_name = tinfo.get("account_label") or account_labels.get(acc_id or "", acc_id)
+                        msg = tinfo.get("status_message")
+                        q_reason = tinfo.get("queue_reason")
+                        prog = int(tinfo.get("progress") or 15)
+                        if st == "queued":
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "queued",
+                                progress=prog,
+                                account_id=acc_id,
+                                account_label=acc_name,
+                                queue_reason=q_reason or "等待空闲账号（同账号有前序任务正在生成中）",
+                                status_message=msg or "等待空闲账号...",
+                                upstream_task_id=tinfo.get("id"),
+                            )
+                        elif st in ("processing", "running"):
+                            bubble = msg or f"Muse: 收到参考图，正在生成 {aspect} · {duration}s 视频片段..."
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "running",
+                                progress=prog,
+                                account_id=acc_id,
+                                account_label=acc_name,
+                                status_message=bubble,
+                                upstream_task_id=tinfo.get("id"),
+                            )
+                            await self._emit_run(
+                                ctx,
+                                active_node_id=nid,
+                                active_node_title=title,
+                                active_message=bubble,
+                            )
+
+                    fname, fpath, fsize, acc_id = await muse_client.generate_video_async(
+                        prompt=prompt,
+                        duration=duration,
+                        aspect_ratio=aspect,
+                        video_mode=video_mode,
+                        ref_data_urls=ref_data_urls or None,
+                        model=data.get("model") or "muse-video-2.0",
+                        account_id=data.get("accountId"),
+                        cancel_event=ctx.cancel_event,
+                        on_poll=on_video_poll,
+                    )
+                    asset = await db.create_asset("video", fname, str(fpath), fsize, ctx.project_id, nid)
+                    acc_name = account_labels.get(acc_id or "", acc_id or "Muse 账号池")
+                    out = {"video_url": asset["url"], "video_path": str(fpath), "text": prompt}
+                    ctx.node_outputs[nid] = out
+                    ctx.completed_ids.add(nid)
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "completed",
+                        progress=100,
+                        account_id=acc_id,
+                        account_label=acc_name,
+                        status_message="视频成片已拉取到本地",
+                        output={"video_url": asset["url"]},
+                    )
+                    await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                    return nid
+
+            # 7. MUSE SPACE (Phase 1 Local HTML Sandbox Preview)
+            if kind == "space":
+                await self._emit_node(
+                    ctx, node, "running", progress=40, status_message="正在构建静态沙箱交互预览..."
+                )
+                img_tag = ""
+                if upstream["image_urls"]:
+                    img_tag = f'<img src="{html.escape(upstream["image_urls"][0])}" style="width:100%;max-height:260px;object-fit:cover;border-radius:14px;margin-bottom:12px;" />'
+                body_text = html.escape(upstream["text"] or data.get("prompt") or "暂无上游文稿").replace("\n", "<br/>")
+                space_html = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><style>
+body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc;color:#1e293b;margin:0;padding:18px;}}
+.card{{background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:16px;box-shadow:0 8px 24px rgba(15,23,42,.06);}}
+.badge{{display:inline-block;background:#f3e8ff;color:#7e22ce;font-size:11px;font-weight:700;padding:3px 10px;border-radius:99px;margin-bottom:10px;}}
+</style></head><body><div class="card">
+<div class="badge">Muse Space 静态沙箱预览</div>
+<h3 style="margin:0 0 10px;font-size:15px;">{html.escape(title)}</h3>
+{img_tag}
+<div style="font-size:12.5px;line-height:1.7;color:#475569;">{body_text}</div>
+</div></body></html>"""
+                out = {"space_html": space_html, "text": upstream["text"]}
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    status_message="静态沙箱页面已生成",
+                    output={"space_html": space_html},
+                )
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 8. EXPORT & FFMPEG STITCH
+            if kind == "export":
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "running",
+                    progress=30,
+                    status_message="正在汇总上游素材并调用 FFmpeg 拼接成片...",
+                )
+                await self._emit_run(
+                    ctx,
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="FFmpeg 正在统一画幅与音轨并自动拼接成片...",
+                )
+
+                # Gather all video clips in upstream order + all project assets produced in this run
+                stitch_mode = data.get("stitchMode") or "concat_normalize"
+                export_video_url: str | None = None
+                zip_entries: list[tuple[str, Path]] = []
+                text_entries: list[tuple[str, str]] = []
+
+                for idx, vp in enumerate(upstream["video_paths"], start=1):
+                    zip_entries.append((f"clips/shot_{idx}_{vp.name}", vp))
+                for idx, ip in enumerate(upstream["image_paths"], start=1):
+                    zip_entries.append((f"images/ref_{idx}_{ip.name}", ip))
+
+                # Also collect all generated images/texts from the run for complete bundle
+                for src_nid, src_out in ctx.node_outputs.items():
+                    if src_out.get("text"):
+                        text_entries.append((f"scripts/{src_nid}.txt", src_out["text"]))
+                    if src_out.get("selected_image_path"):
+                        p = Path(src_out["selected_image_path"])
+                        if p.is_file() and all(ep != p for _, ep in zip_entries):
+                            zip_entries.append((f"images/locked_{p.name}", p))
+
+                if upstream["video_paths"] and stitch_mode == "concat_normalize":
+                    stitched_name, stitched_path, stitched_size = await stitch_videos_ffmpeg(
+                        upstream["video_paths"], aspect_ratio="9:16"
+                    )
+                    stitched_asset = await db.create_asset(
+                        "export", stitched_name, str(stitched_path), stitched_size, ctx.project_id, nid
+                    )
+                    export_video_url = stitched_asset["url"]
+                    zip_entries.insert(0, (f"final_{stitched_name}", stitched_path))
+
+                zip_name, zip_path, zip_size = await asyncio.to_thread(
+                    create_export_zip, zip_entries, text_entries
+                )
+                zip_asset = await db.create_asset(
+                    "export", zip_name, str(zip_path), zip_size, ctx.project_id, nid
+                )
+
+                out = {
+                    "export_video_url": export_video_url,
+                    "export_zip_url": zip_asset["url"],
+                }
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    status_message="成片自动拼接与原件打包已完成",
+                    output=out,
+                )
+                await self._emit_run(
+                    ctx,
+                    completed_nodes=len(ctx.completed_ids),
+                    active_node_id=nid,
+                    active_node_title=title,
+                    active_message="成片拼接已完成，可立即播放或下载",
+                )
+                return nid
+
+            # Unknown fallback
+            ctx.completed_ids.add(nid)
+            await self._emit_node(ctx, node, "completed", progress=100)
+            return nid
+
+        except asyncio.CancelledError:
+            await self._emit_node(ctx, node, "cancelled", status_message="已停止运行")
+            raise
+        except Exception as exc:
+            ctx.failed_ids.add(nid)
+            await self._emit_node(ctx, node, "failed", error=str(exc), status_message=str(exc))
+            return nid
+
+
+ORCHESTRATOR = WorkflowOrchestrator()

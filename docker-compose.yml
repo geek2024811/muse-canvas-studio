@@ -1,0 +1,13 @@
+services:
+  muse-canvas:
+    build: .
+    container_name: muse-canvas-studio
+    restart: unless-stopped
+    ports:
+      - "18700:18700"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - MUSE_CANVAS_DATA_DIR=/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

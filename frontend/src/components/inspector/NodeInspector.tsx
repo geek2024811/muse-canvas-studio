@@ -1,0 +1,465 @@
+import { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Play,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { api } from '../../services/api';
+import { NODE_CATALOG_MAP } from '../../templates/workflows';
+import { useAppStore } from '../../stores/appStore';
+
+const ASPECT_RATIOS = ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'] as const;
+
+export function NodeInspector() {
+  const inspectorOpen = useAppStore((s) => s.inspectorOpen);
+  const selectedNodeId = useAppStore((s) => s.selectedNodeId);
+  const nodes = useAppStore((s) => s.nodes);
+  const setInspectorOpen = useAppStore((s) => s.setInspectorOpen);
+  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const deleteNode = useAppStore((s) => s.deleteNode);
+  const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
+  const approvePick = useAppStore((s) => s.approvePick);
+  const currentProjectId = useAppStore((s) => s.currentProjectId);
+  const poolConfig = useAppStore((s) => s.poolConfig);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const refreshAssets = useAppStore((s) => s.refreshAssets);
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  if (!inspectorOpen || !selectedNodeId) return null;
+  const node = nodes.find((n) => n.id === selectedNodeId);
+  if (!node) return null;
+
+  const data = node.data;
+  const spec = NODE_CATALOG_MAP[data.kind] || NODE_CATALOG_MAP.text;
+  const museAccounts = poolConfig?.accounts || [];
+  const externalProviders = poolConfig?.external_providers || [];
+
+  const handleUpload = async (file: File) => {
+    setUploading(true);
+    try {
+      const uploaded = await api.uploadAsset(file, currentProjectId || undefined, node.id);
+      updateNodeData(node.id, {
+        previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
+        outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+        assetId: uploaded.id,
+        status: 'completed',
+        statusMessage: `已上传素材：${uploaded.filename}`,
+      });
+      await refreshAssets();
+      pushToast(`已上传素材「${uploaded.filename}」`, 'success');
+    } catch (err: any) {
+      pushToast(`上传失败：${err?.message}`, 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const openSpaceIsolated = () => {
+    if (!data.spaceHtml) return;
+    const blob = new Blob([data.spaceHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  return (
+    <aside className="flex h-full w-[380px] shrink-0 flex-col border-l border-slate-200/90 bg-white shadow-xl">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+        <div className="flex items-center gap-2">
+          <span className={`rounded-md px-2 py-0.5 text-[12px] font-semibold ${spec.tagClass}`}>
+            {spec.shortTag}
+          </span>
+          <span className="text-[15px] font-bold text-slate-800">节点属性</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {data.kind !== 'group' && (
+            <button
+              type="button"
+              onClick={() => startWorkflowRun(node.id)}
+              title="运行至当前节点"
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-[12.5px] font-semibold text-blue-600 hover:bg-blue-100"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" /> 运行此路
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => deleteNode(node.id)}
+            title="删除节点"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setInspectorOpen(false)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 space-y-4 overflow-y-auto p-5 text-[13.5px]">
+        <div>
+          <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">节点标题</label>
+          <input
+            value={data.title}
+            onChange={(e) => updateNodeData(node.id, { title: e.target.value })}
+            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-[13.5px] text-slate-800 outline-none focus:border-blue-400"
+          />
+        </div>
+
+        {/* Text node */}
+        {data.kind === 'text' && (
+          <div>
+            <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+              脚本 / 人设与场景内容
+            </label>
+            <textarea
+              rows={7}
+              value={data.textContent || ''}
+              onChange={(e) => updateNodeData(node.id, { textContent: e.target.value })}
+              placeholder="输入创意脚本、人物设定、服装与镜头要求..."
+              className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
+            />
+          </div>
+        )}
+
+        {/* Asset upload node */}
+        {data.kind === 'asset' && (
+          <div className="space-y-2.5">
+            <label className="block text-[13px] font-semibold text-slate-600">上传本地参考素材</label>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,video/*,audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleUpload(file);
+              }}
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 py-5 text-[13.5px] font-medium text-slate-600 transition hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-700"
+            >
+              <Upload className="h-4 w-4" />
+              {uploading ? '上传处理中...' : '点击选择本地图片 / 视频 / 音频'}
+            </button>
+            {data.previewUrl && (
+              <img
+                src={data.previewUrl}
+                alt="参考图"
+                className="max-h-52 w-full rounded-xl border border-slate-200 object-cover"
+              />
+            )}
+          </div>
+        )}
+
+        {/* Prompt editor */}
+        {['write', 'image', 'video', 'space', 'export'].includes(data.kind) && (
+          <div>
+            <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+              {data.kind === 'export' ? '导出备注' : '生成提示词（支持 @Image1 引用上游参考图）'}
+            </label>
+            <textarea
+              rows={4}
+              value={data.prompt || ''}
+              onChange={(e) => updateNodeData(node.id, { prompt: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
+            />
+          </div>
+        )}
+
+        {/* Image params */}
+        {data.kind === 'image' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">输出画幅</label>
+              <select
+                value={data.aspectRatio || '9:16'}
+                onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] outline-none focus:border-blue-400"
+              >
+                {ASPECT_RATIOS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+                候选图数量
+              </label>
+              <select
+                value={data.candidateCount || 2}
+                onChange={(e) =>
+                  updateNodeData(node.id, { candidateCount: Number(e.target.value) })
+                }
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] outline-none focus:border-blue-400"
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 张候选
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Video params */}
+        {data.kind === 'video' && (
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">画幅</label>
+              <select
+                value={data.aspectRatio || '9:16'}
+                onChange={(e) => updateNodeData(node.id, { aspectRatio: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
+              >
+                {ASPECT_RATIOS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+                时长 (秒)
+              </label>
+              <input
+                type="number"
+                min={4}
+                max={30}
+                value={data.duration || 10}
+                onChange={(e) =>
+                  updateNodeData(node.id, {
+                    duration: Math.max(4, Math.min(30, Number(e.target.value) || 10)),
+                  })
+                }
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13px] outline-none focus:border-blue-400"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">模式</label>
+              <select
+                value={data.videoMode || 'auto'}
+                onChange={(e) => updateNodeData(node.id, { videoMode: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-blue-400"
+              >
+                <option value="auto">智能生成</option>
+                <option value="edit">编辑原片</option>
+                <option value="extend">续拍结尾</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Model & Muse Account Selector */}
+        {['write', 'image', 'video'].includes(data.kind) && (
+          <div className="space-y-3.5 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+                模型路由（能力池）
+              </label>
+              <select
+                value={data.model || 'auto'}
+                onChange={(e) => updateNodeData(node.id, { model: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] outline-none focus:border-blue-400"
+              >
+                <option value="auto">自动分配模型（默认 Muse 通道）</option>
+                {data.kind === 'write' && <option value="muse-spark">Muse Spark（muse2api）</option>}
+                {data.kind === 'image' && (
+                  <option value="muse-image-2.0">Muse Image 2.0（muse2api）</option>
+                )}
+                {data.kind === 'video' && (
+                  <option value="muse-video-2.0">Muse Video 2.0（muse2api）</option>
+                )}
+                {data.kind === 'write' &&
+                  externalProviders.map((p) =>
+                    p.models.map((m) => (
+                      <option key={`${p.id}:${m}`} value={`provider:${p.id}:${m}`}>
+                        {p.name} · {m}
+                      </option>
+                    )),
+                  )}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
+                Muse 多账号分配策略
+              </label>
+              <select
+                value={data.accountId || 'auto'}
+                onChange={(e) => updateNodeData(node.id, { accountId: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] outline-none focus:border-blue-400"
+              >
+                <option value="auto">自动池轮转（多账号并行 + 冷却换号）</option>
+                {museAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    固定账号：{acc.label || acc.id} {acc.ok === false ? '(异常)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Pick Confirmation inline candidates */}
+        {data.kind === 'pick' && data.candidates && data.candidates.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="text-[13px] font-semibold text-slate-600">
+              上游候选图（点击锁定并放行下游）
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {data.candidates.map((cand, idx) => {
+                const isChosen = data.selectedCandidateId === cand.id;
+                return (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    onClick={() => approvePick(node.id, cand.id)}
+                    className={`group relative overflow-hidden rounded-xl border-2 text-left transition ${
+                      isChosen
+                        ? 'border-emerald-500 ring-2 ring-emerald-200'
+                        : 'border-slate-200 hover:border-pink-400'
+                    }`}
+                  >
+                    <img
+                      src={cand.url}
+                      alt={cand.label || `候选 ${idx + 1}`}
+                      className="h-36 w-full object-cover"
+                    />
+                    <div className="flex items-center justify-between bg-white px-2.5 py-1.5 text-[12px]">
+                      <span className="font-medium text-slate-700">
+                        {cand.label || `候选图 ${idx + 1}`}
+                      </span>
+                      {isChosen && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Write node output */}
+        {data.kind === 'write' && data.outputText && (
+          <div>
+            <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">生成结果</label>
+            <div className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-[13.5px] leading-relaxed text-slate-700">
+              {data.outputText}
+            </div>
+          </div>
+        )}
+
+        {/* Video node preview */}
+        {data.kind === 'video' && data.outputVideoUrl && (
+          <div className="space-y-2.5">
+            <label className="block text-[13px] font-semibold text-slate-600">视频片段预览</label>
+            <video
+              src={data.outputVideoUrl}
+              controls
+              className="max-h-64 w-full rounded-xl bg-slate-950"
+            />
+            <a
+              href={data.outputVideoUrl}
+              download
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 py-2.5 text-[13.5px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-4 w-4" /> 下载该分镜 MP4
+            </a>
+          </div>
+        )}
+
+        {/* Muse Space Sandbox */}
+        {data.kind === 'space' && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[13px] font-semibold text-slate-600">静态沙箱预览</label>
+              {data.spaceHtml && (
+                <button
+                  type="button"
+                  onClick={openSpaceIsolated}
+                  className="inline-flex items-center gap-1 text-[12.5px] font-medium text-purple-600 hover:underline"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> 隔离新标签打开
+                </button>
+              )}
+            </div>
+            {data.spaceHtml ? (
+              <iframe
+                title="Muse Space Sandbox"
+                sandbox="allow-scripts"
+                srcDoc={data.spaceHtml}
+                className="h-60 w-full rounded-xl border border-purple-200 bg-white"
+              />
+            ) : (
+              <div className="rounded-xl border border-dashed border-purple-200 bg-purple-50/40 p-4 text-[13px] leading-relaxed text-purple-700">
+                运行画布后，节点会汇总上游文本与参考图生成静态 HTML 交互预览板（二期可接入账号原生 Muse Space CDP 同步）。
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Export node output */}
+        {data.kind === 'export' && (
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">导出方式</label>
+              <select
+                value={data.stitchMode || 'concat_normalize'}
+                onChange={(e) => updateNodeData(node.id, { stitchMode: e.target.value as any })}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] outline-none focus:border-blue-400"
+              >
+                <option value="concat_normalize">FFmpeg 自动拼接成片 + 打包原件 ZIP</option>
+                <option value="zip_only">仅打包全部原件（图片/视频/文稿）</option>
+              </select>
+            </div>
+            {data.exportVideoUrl && (
+              <div className="space-y-2.5">
+                <video
+                  src={data.exportVideoUrl}
+                  controls
+                  className="max-h-64 w-full rounded-xl bg-slate-950"
+                />
+                <div className="flex gap-2">
+                  <a
+                    href={data.exportVideoUrl}
+                    download
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 py-2.5 text-[13.5px] font-semibold text-white hover:bg-emerald-600"
+                  >
+                    <Download className="h-4 w-4" /> 下载成片
+                  </a>
+                  {data.exportZipUrl && (
+                    <a
+                      href={data.exportZipUrl}
+                      download
+                      className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 py-2.5 text-[13.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      下载原件包
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

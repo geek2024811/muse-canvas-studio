@@ -1,0 +1,361 @@
+import { memo } from 'react';
+import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Film,
+  Loader2,
+  Sparkles,
+  AlertCircle,
+  Clock,
+  Cpu,
+} from 'lucide-react';
+import { NODE_CATALOG_MAP } from '../../templates/workflows';
+import type { WorkflowNodeData } from '../../types/workflow';
+import { useAppStore } from '../../stores/appStore';
+
+type WorkflowNodeProps = NodeProps<Node<WorkflowNodeData>>;
+
+function statusBadge(status: WorkflowNodeData['status']) {
+  switch (status) {
+    case 'completed':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[12px] font-medium text-emerald-600">
+          已完成
+        </span>
+      );
+    case 'running':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[12px] font-medium text-blue-600">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          生成中
+        </span>
+      );
+    case 'queued':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[12px] font-medium text-blue-600">
+          <Clock className="h-3 w-3" />
+          排队中
+        </span>
+      );
+    case 'waiting_approval':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-pink-50 px-2.5 py-0.5 text-[12px] font-semibold text-pink-600 animate-pulse">
+          待选图
+        </span>
+      );
+    case 'waiting_upstream':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[12px] font-medium text-slate-500">
+          等待上游
+        </span>
+      );
+    case 'failed':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-[12px] font-medium text-rose-600">
+          <AlertCircle className="h-3 w-3" />
+          失败
+        </span>
+      );
+    case 'cancelled':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[12px] font-medium text-slate-500">
+          已停止
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-50 px-2.5 py-0.5 text-[12px] font-medium text-slate-400">
+          就绪
+        </span>
+      );
+  }
+}
+
+export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: WorkflowNodeProps) {
+  const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
+  const selectNode = useAppStore((s) => s.selectNode);
+  const spec = NODE_CATALOG_MAP[data.kind] || NODE_CATALOG_MAP.text;
+
+  const isCompleted = data.status === 'completed';
+  const isActive = data.status === 'running' || data.status === 'queued';
+  const isApproval = data.status === 'waiting_approval';
+  const isFailed = data.status === 'failed';
+
+  const cardBorder = selected
+    ? 'border-blue-400 ring-2 ring-blue-500/35 shadow-[0_8px_28px_rgba(59,130,246,0.18)]'
+    : isApproval
+      ? 'border-pink-400 ring-2 ring-pink-400/30 shadow-[0_8px_24px_rgba(236,72,153,0.16)]'
+      : isCompleted
+        ? 'border-[#86EFAC] shadow-[0_2px_12px_rgba(34,197,94,0.09)]'
+        : isActive
+          ? 'border-[#93C5FD] shadow-[0_6px_20px_rgba(59,130,246,0.12)]'
+          : isFailed
+            ? 'border-rose-300 shadow-[0_4px_14px_rgba(244,63,94,0.12)]'
+            : 'border-slate-200/90 shadow-[0_2px_8px_rgba(15,23,42,0.04)] hover:border-slate-300';
+
+  const handleColor = isCompleted
+    ? '!border-emerald-500'
+    : isActive || selected
+      ? '!border-blue-500'
+      : isApproval
+        ? '!border-pink-500'
+        : '!border-slate-300';
+
+  const showTargetHandle = data.kind !== 'text' && data.kind !== 'asset';
+  const showSourceHandle = data.kind !== 'export';
+
+  const footerLabel = (() => {
+    if (data.accountLabel) return `已分配：${data.accountLabel}`;
+    if (data.accountId && data.accountId !== 'auto') return `指定账号 · ${data.accountId.slice(0, 8)}`;
+    if (data.model && data.model !== 'auto') return `模型 · ${data.model}`;
+    return '自动分配模型';
+  })();
+
+  return (
+    <div
+      className={`w-[288px] rounded-2xl border bg-white p-3.5 transition-all duration-200 ${cardBorder}`}
+      onDoubleClick={() => selectNode(id, true)}
+    >
+      {showTargetHandle && (
+        <Handle type="target" position={Position.Left} className={handleColor} />
+      )}
+      {showSourceHandle && (
+        <Handle type="source" position={Position.Right} className={handleColor} />
+      )}
+
+      {/* Header */}
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`shrink-0 rounded-md px-2 py-0.5 text-[12px] font-semibold leading-none ${spec.tagClass}`}
+          >
+            {spec.shortTag}
+          </span>
+          <span className="truncate text-[14px] font-semibold text-slate-800">{data.title}</span>
+        </div>
+        <div className="shrink-0">{statusBadge(data.status)}</div>
+      </div>
+
+      {/* Body by node kind */}
+      {data.kind === 'text' && (
+        <div className="line-clamp-4 whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-600">
+          {data.textContent || '点击右侧抽屉输入人设、分镜脚本或提示词...'}
+        </div>
+      )}
+
+      {data.kind === 'write' && (
+        <div className="space-y-2">
+          <div className="line-clamp-4 rounded-xl bg-slate-50/90 p-2.5 text-[13px] leading-[1.6] text-slate-600">
+            {data.outputText || data.prompt || '等待调用大模型扩写剧情与分镜...'}
+          </div>
+          {isActive && data.statusMessage && (
+            <div className="rounded-lg bg-[#EFF6FF] px-3 py-2 text-[12px] text-blue-700">
+              {data.statusMessage}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(data.kind === 'asset' || data.kind === 'image' || data.kind === 'pick') && (
+        <div className="space-y-2.5">
+          {data.kind === 'pick' && data.candidates && data.candidates.length > 1 && isApproval ? (
+            <div className="grid grid-cols-2 gap-2">
+              {data.candidates.slice(0, 2).map((cand, idx) => (
+                <div
+                  key={cand.id}
+                  className="relative h-[104px] overflow-hidden rounded-xl border border-pink-200 bg-slate-900"
+                >
+                  <img
+                    src={cand.url}
+                    alt={cand.label || `候选 ${idx + 1}`}
+                    className="h-full w-full object-cover"
+                  />
+                  <span className="absolute bottom-1.5 left-1.5 rounded bg-slate-900/75 px-2 py-0.5 text-[11px] font-medium text-white">
+                    方案 {idx + 1}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : data.previewUrl ? (
+            <div className="relative h-[118px] overflow-hidden rounded-xl border border-slate-100 bg-slate-900">
+              <img src={data.previewUrl} alt={data.title} className="h-full w-full object-cover" />
+              {data.candidates && data.candidates.length > 1 && (
+                <span className="absolute right-2 top-2 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
+                  {data.candidates.length} 张候选
+                </span>
+              )}
+              {data.kind === 'pick' && isCompleted && (
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-emerald-500/95 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
+                  <CheckCircle2 className="h-3 w-3" /> 已锁定
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex h-[96px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 text-[13px] text-slate-400">
+              {data.kind === 'asset' ? '点击右侧上传参考图/视频' : '等待上游或生成预览图'}
+            </div>
+          )}
+
+          {data.kind === 'pick' && isApproval && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPickModalNodeId(id);
+              }}
+              className="w-full rounded-xl bg-pink-500 py-2 text-[13px] font-semibold text-white shadow-sm transition hover:bg-pink-600"
+            >
+              并排对比候选图并确认放行 →
+            </button>
+          )}
+
+          {isActive && (
+            <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#1D4ED8]">
+              {data.queueReason || data.statusMessage || 'Muse 正在生成候选参考图...'}
+            </div>
+          )}
+
+          {!isActive && (
+            <p className="line-clamp-2 text-[12.5px] leading-relaxed text-slate-500">
+              {data.prompt || '点击节点配置提示词与参考比例'}
+            </p>
+          )}
+        </div>
+      )}
+
+      {data.kind === 'video' && (
+        <div className="space-y-2">
+          {data.outputVideoUrl && isCompleted ? (
+            <div className="relative overflow-hidden rounded-xl border border-slate-100 bg-slate-950">
+              <video
+                src={data.outputVideoUrl}
+                className="h-[124px] w-full object-cover"
+                muted
+                playsInline
+                controls
+              />
+              <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
+                <Film className="h-3 w-3" /> {data.duration || 10}s · {data.aspectRatio || '9:16'}
+              </span>
+            </div>
+          ) : (
+            <div
+              className={`min-h-[86px] rounded-xl border px-3 py-2.5 text-[13px] leading-[1.6] ${
+                isActive
+                  ? 'border-[#DBEAFE] bg-[#EFF6FF] text-[#1D4ED8]'
+                  : isFailed
+                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                    : 'border-slate-100 bg-slate-50/90 text-slate-500'
+              }`}
+            >
+              {isFailed
+                ? data.error || '视频生成失败'
+                : data.status === 'queued'
+                  ? data.queueReason || '等待空闲账号（同账号有前序任务正在生成中）'
+                  : data.statusMessage || data.prompt || '等待上游参考图锁定后生成短视频...'}
+              {data.status === 'running' && typeof data.progress === 'number' && data.progress > 0 && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    className="h-full rounded-full bg-blue-500 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(8, data.progress))}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {data.kind === 'space' && (
+        <div className="space-y-2">
+          <div className="rounded-xl border border-purple-100 bg-purple-50/60 px-3 py-2.5 text-[13px] leading-relaxed text-purple-800">
+            <div className="mb-1 flex items-center gap-1.5 font-semibold">
+              <Sparkles className="h-3.5 w-3.5" /> 静态沙箱预览（一期本地版）
+            </div>
+            <p className="line-clamp-2 text-[12px] text-purple-700/80">
+              {data.spaceHtml ? '已生成交互预览页，点击右侧抽屉可沙箱预览或新窗打开' : data.prompt}
+            </p>
+          </div>
+          {data.spaceHtml && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                selectNode(id, true);
+              }}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-purple-200 bg-white py-1.5 text-[12.5px] font-medium text-purple-700 hover:bg-purple-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> 打开沙箱预览
+            </button>
+          )}
+        </div>
+      )}
+
+      {data.kind === 'export' && (
+        <div className="space-y-2.5">
+          {data.exportVideoUrl && isCompleted ? (
+            <div className="space-y-2">
+              <div className="overflow-hidden rounded-xl border border-emerald-200 bg-slate-950">
+                <video
+                  src={data.exportVideoUrl}
+                  className="h-[116px] w-full object-cover"
+                  controls
+                  playsInline
+                />
+              </div>
+              <div className="flex gap-2">
+                <a
+                  href={data.exportVideoUrl}
+                  download
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 py-2 text-[12.5px] font-semibold text-white hover:bg-emerald-600"
+                >
+                  <Download className="h-3.5 w-3.5" /> 下载成片
+                </a>
+                {data.exportZipUrl && (
+                  <a
+                    href={data.exportZipUrl}
+                    download
+                    onClick={(e) => e.stopPropagation()}
+                    className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 py-2 text-[12.5px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    原件包
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="text-[13px] leading-relaxed text-slate-500">
+              {isActive
+                ? data.statusMessage || 'FFmpeg 正在自动拼接成片并打包原件...'
+                : data.prompt || '汇总选中的图片、视频或文稿并批量导出原件'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {isFailed && data.kind !== 'video' && data.error && (
+        <div className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[12px] text-rose-600 line-clamp-2">
+          {data.error}
+        </div>
+      )}
+
+      {(data.kind === 'write' || data.kind === 'image' || data.kind === 'video') && (
+        <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-200/70 bg-slate-50/90 px-3 py-1.5 text-[12px] text-slate-600">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <span className="truncate">{footerLabel}</span>
+          </span>
+          {data.kind === 'image' && (
+            <span className="shrink-0 text-slate-400">{data.candidateCount || 2}张 · {data.aspectRatio || '9:16'}</span>
+          )}
+          {data.kind === 'video' && (
+            <span className="shrink-0 text-slate-400">{data.duration || 10}s · {data.aspectRatio || '9:16'}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});

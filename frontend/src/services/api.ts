@@ -1,0 +1,178 @@
+import type {
+  AssetItem,
+  CanvasProject,
+  PoolConfig,
+  TaskRecord,
+  WorkflowRunState,
+} from '../types/workflow';
+
+const API_BASE = '/api';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers || {}),
+    },
+    ...init,
+  });
+  if (!res.ok) {
+    let msg = `请求失败 (${res.status})`;
+    try {
+      const data = await res.json();
+      msg = data.detail || data.error || msg;
+    } catch {
+      const text = await res.text();
+      if (text) msg = text.slice(0, 200);
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export const api = {
+  health: () => request<{ status: string; ffmpeg_available: boolean }>('/health'),
+
+  // Projects
+  listProjects: () => request<{ projects: CanvasProject[] }>('/projects'),
+  getProject: (id: string) => request<CanvasProject>(`/projects/${id}`),
+  createProject: (payload: {
+    name: string;
+    template_type?: string;
+    graph_json: CanvasProject['graph_json'];
+  }) =>
+    request<CanvasProject>('/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateProject: (
+    id: string,
+    payload: {
+      name?: string;
+      graph_json?: CanvasProject['graph_json'];
+      bump_version?: boolean;
+    },
+  ) =>
+    request<CanvasProject>(`/projects/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteProject: (id: string) =>
+    request<{ ok: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
+
+  // Workflow runs
+  startRun: (
+    projectId: string,
+    payload: {
+      mode?: 'mock' | 'muse2api';
+      target_node_id?: string | null;
+      graph_json?: CanvasProject['graph_json'];
+    },
+  ) =>
+    request<WorkflowRunState>(`/projects/${projectId}/runs`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getRun: (runId: string) => request<{ run: WorkflowRunState; nodes: Record<string, any> }>(`/runs/${runId}`),
+  stopRun: (runId: string) =>
+    request<{ ok: boolean }>(`/runs/${runId}/stop`, { method: 'POST' }),
+  approvePickNode: (runId: string, nodeId: string, selectedCandidateId: string) =>
+    request<{ ok: boolean }>(`/runs/${runId}/nodes/${nodeId}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ selected_candidate_id: selectedCandidateId }),
+    }),
+  subscribeRunEvents: (runId: string, onEvent: (ev: any) => void, onError?: () => void) => {
+    const es = new EventSource(`${API_BASE}/runs/${runId}/events`);
+    es.onmessage = (e) => {
+      try {
+        onEvent(JSON.parse(e.data));
+      } catch {
+        // ignore malformed heartbeat
+      }
+    };
+    es.onerror = () => {
+      if (onError) onError();
+    };
+    return es;
+  },
+
+  // Pool & Muse2API multi-account management
+  getPoolConfig: () => request<PoolConfig>('/pool/config'),
+  updatePoolConfig: (payload: {
+    mode?: 'mock' | 'muse2api';
+    mock_account_count?: number;
+    muse2api_base_url?: string;
+    muse2api_api_key?: string;
+    muse2api_concurrency?: number;
+  }) =>
+    request<PoolConfig>('/pool/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testMuseConnection: (payload?: { base_url?: string; api_key?: string }) =>
+    request<{ ok: boolean; version?: string; accounts_count?: number; error?: string }>(
+      '/pool/muse2api/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      },
+    ),
+  addMuseAccount: (payload: {
+    label?: string;
+    cookie_header?: string;
+    batch?: string;
+    proxy_server?: string;
+  }) =>
+    request<any>('/pool/muse2api/accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  patchMuseAccount: (aid: string, payload: { label?: string; enabled?: boolean; proxy_server?: string | null }) =>
+    request<any>(`/pool/muse2api/accounts/${aid}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteMuseAccount: (aid: string) =>
+    request<any>(`/pool/muse2api/accounts/${aid}`, { method: 'DELETE' }),
+  accountAction: (aid: string, action: 'test' | 'quota' | 'keepalive' | 'clear-cooldown' | 'proxy-test') =>
+    request<any>(`/pool/muse2api/accounts/${aid}/${action}`, { method: 'POST' }),
+  keepaliveAll: () => request<any>('/pool/muse2api/keepalive-all', { method: 'POST' }),
+  addExternalProvider: (payload: {
+    name: string;
+    base_url: string;
+    api_key: string;
+    models: string[];
+  }) =>
+    request<any>('/pool/providers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteExternalProvider: (pid: string) =>
+    request<any>(`/pool/providers/${pid}`, { method: 'DELETE' }),
+
+  // Assets
+  listAssets: (projectId?: string) =>
+    request<{ assets: AssetItem[] }>(projectId ? `/assets?project_id=${projectId}` : '/assets'),
+  uploadAsset: (file: File, projectId?: string, sourceNodeId?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (projectId) form.append('project_id', projectId);
+    if (sourceNodeId) form.append('source_node_id', sourceNodeId);
+    return request<AssetItem>('/assets/upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  deleteAsset: (id: string) =>
+    request<{ ok: boolean }>(`/assets/${id}`, { method: 'DELETE' }),
+
+  // Tasks
+  listTasks: (limit = 100) => request<{ tasks: TaskRecord[] }>(`/tasks?limit=${limit}`),
+
+  // System control
+  shutdownSystem: (stopMuse2api = true) =>
+    request<{ ok: boolean; stop_muse2api: boolean }>('/system/shutdown', {
+      method: 'POST',
+      body: JSON.stringify({ stop_muse2api: stopMuse2api }),
+    }),
+};

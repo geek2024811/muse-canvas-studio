@@ -1,0 +1,168 @@
+import { useRef, useState } from 'react';
+import { Download, Film, Image as ImageIcon, Plus, Trash2, Upload } from 'lucide-react';
+import { api } from '../../services/api';
+import { useAppStore } from '../../stores/appStore';
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function AssetsPage() {
+  const assets = useAppStore((s) => s.assets);
+  const currentProjectId = useAppStore((s) => s.currentProjectId);
+  const refreshAssets = useAppStore((s) => s.refreshAssets);
+  const addNode = useAppStore((s) => s.addNode);
+  const updateNodeData = useAppStore((s) => s.updateNodeData);
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'export'>('all');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const filtered = assets.filter((a) => (filter === 'all' ? true : a.kind === filter));
+
+  const onUpload = async (file: File) => {
+    try {
+      await api.uploadAsset(file, currentProjectId || undefined);
+      await refreshAssets();
+      pushToast(`已上传素材「${file.name}」`, 'success');
+    } catch (err: any) {
+      pushToast(`上传失败：${err?.message}`, 'error');
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-[#F6F8FC] p-6">
+      <div className="mx-auto max-w-6xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">素材库</h1>
+            <p className="mt-1 text-sm text-slate-500">管理所有上传参考图、Muse 生成的候选图/视频以及 FFmpeg 拼接成片</p>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="flex rounded-xl border border-slate-200 bg-white p-0.5 text-[13px]">
+              {(
+                [
+                  ['all', '全部'],
+                  ['image', '图片'],
+                  ['video', '视频'],
+                  ['export', '成片/导出'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setFilter(k)}
+                  className={`rounded-lg px-3.5 py-1.5 font-medium ${
+                    filter === k ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,video/*,audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUpload(f);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-blue-700"
+            >
+              <Upload className="h-4 w-4" /> 上传素材
+            </button>
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white py-16 text-center text-sm text-slate-400">
+            暂无素材，上传参考图或运行一次画布后生成物会自动沉淀到这里
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {filtered.map((item) => (
+              <div
+                key={item.id}
+                className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs transition hover:shadow-md"
+              >
+                <div className="relative h-48 bg-slate-900">
+                  {item.kind === 'video' || (item.kind === 'export' && item.filename.endsWith('.mp4')) ? (
+                    <video src={item.url} className="h-full w-full object-cover" controls muted playsInline />
+                  ) : item.kind === 'image' ? (
+                    <img src={item.url} alt={item.filename} className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-slate-300">
+                      {item.filename}
+                    </div>
+                  )}
+                  <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11.5px] font-medium text-white">
+                    {item.kind === 'image' ? <ImageIcon className="h-3.5 w-3.5" /> : <Film className="h-3.5 w-3.5" />}
+                    {item.kind}
+                  </span>
+                </div>
+                <div className="p-3.5">
+                  <div className="truncate text-[13.5px] font-semibold text-slate-800" title={item.filename}>
+                    {item.filename}
+                  </div>
+                  <div className="mt-1 text-[12px] text-slate-400">
+                    {formatBytes(item.size_bytes)}
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-1.5">
+                    {item.kind === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nid = addNode('asset');
+                          updateNodeData(nid, {
+                            title: item.filename.slice(0, 18),
+                            previewUrl: item.url,
+                            assetId: item.id,
+                            status: 'completed',
+                          });
+                          setActivePage('canvas');
+                          pushToast('已添加到当前画布', 'success');
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-blue-50 py-1.5 text-[12.5px] font-medium text-blue-600 hover:bg-blue-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> 加入画布
+                      </button>
+                    )}
+                    <a
+                      href={item.url}
+                      download={item.filename}
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+                      title="下载"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteAsset(item.id);
+                        await refreshAssets();
+                      }}
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      title="删除"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

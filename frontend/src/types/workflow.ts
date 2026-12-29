@@ -1,0 +1,178 @@
+export type NodeKind =
+  | 'text'
+  | 'asset'
+  | 'write'
+  | 'image'
+  | 'pick'
+  | 'video'
+  | 'space'
+  | 'export'
+  | 'group';
+
+export type NodeRuntimeStatus =
+  | 'idle'
+  | 'waiting_upstream'
+  | 'queued'
+  | 'running'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface MediaCandidate {
+  id: string;
+  url: string;
+  thumbnail_url?: string;
+  kind: 'image' | 'video' | 'audio' | 'text';
+  label?: string;
+  account_label?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  asset_id?: string;
+}
+
+export interface WorkflowNodeData extends Record<string, unknown> {
+  kind: NodeKind;
+  title: string;
+  prompt?: string;
+  textContent?: string;
+  model?: string;          // e.g. 'auto', 'muse-spark', 'muse-image-2.0', 'muse-video-2.0', or provider id
+  accountId?: string;      // 'auto' or specific muse account id
+  accountLabel?: string;
+  aspectRatio?: '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '21:9';
+  duration?: number;       // 4-30 seconds for video
+  candidateCount?: number; // 1-4 candidates for image node
+  videoMode?: 'auto' | 'edit' | 'extend';
+  stitchMode?: 'concat_normalize' | 'zip_only';
+  spaceHtml?: string;
+  spaceUrl?: string;
+  // Runtime visual state
+  status: NodeRuntimeStatus;
+  progress?: number;
+  statusMessage?: string;
+  queueReason?: string;
+  error?: string;
+  previewUrl?: string;
+  candidates?: MediaCandidate[];
+  selectedCandidateId?: string;
+  outputText?: string;
+  outputVideoUrl?: string;
+  exportZipUrl?: string;
+  exportVideoUrl?: string;
+  assetId?: string;
+  groupColor?: string;
+}
+
+export interface CanvasProject {
+  id: string;
+  name: string;
+  template_type: string;
+  current_version: number;
+  graph_json: {
+    nodes: any[];
+    edges: any[];
+    viewport?: { x: number; y: number; zoom: number };
+  };
+  updated_at: string;
+  created_at: string;
+}
+
+export interface WorkflowRunState {
+  id: string;
+  project_id: string;
+  status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+  mode: 'mock' | 'muse2api';
+  completed_nodes: number;
+  total_nodes: number;
+  active_node_id?: string | null;
+  active_node_title?: string | null;
+  active_message?: string | null;
+  waiting_approval_node_id?: string | null;
+  started_at?: string;
+  finished_at?: string | null;
+}
+
+export interface MuseAccount {
+  id: string;
+  label: string;
+  enabled: boolean;
+  ok: boolean | null;
+  note?: string;
+  expires_at?: number;
+  session_expires_at?: number;
+  one_tap_ready?: boolean;
+  video_24h_count?: number;
+  video_cooldown_until?: number;
+  busy?: boolean;
+  proxy?: {
+    server?: string;
+    username?: string;
+    has_password?: boolean;
+  } | null;
+  proxy_status?: {
+    proxy_reachable?: boolean;
+    exit_ip?: string;
+    session_ok?: boolean;
+  } | null;
+  quota?: Record<string, any> | null;
+}
+
+export interface ExternalProvider {
+  id: string;
+  name: string;
+  kind: 'openai_compat';
+  base_url: string;
+  api_key_masked: string;
+  models: string[];
+  enabled: boolean;
+}
+
+export interface PoolConfig {
+  mode: 'mock' | 'muse2api';
+  mock_account_count: number;
+  muse2api_base_url: string;
+  muse2api_api_key_set: boolean;
+  muse2api_connected: boolean;
+  muse2api_concurrency: number;
+  muse2api_version?: string;
+  muse2api_error?: string | null;
+  ffmpeg_available: boolean;
+  ffmpeg_path?: string | null;
+  accounts: MuseAccount[];
+  external_providers: ExternalProvider[];
+}
+
+export interface AssetItem {
+  id: string;
+  project_id?: string | null;
+  kind: 'image' | 'video' | 'audio' | 'export' | 'text';
+  filename: string;
+  url: string;
+  thumbnail_url?: string | null;
+  source_node_id?: string | null;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface TaskRecord {
+  id: string;
+  run_id: string;
+  project_id: string;
+  project_name?: string;
+  node_id: string;
+  node_title: string;
+  node_kind: NodeKind;
+  status: NodeRuntimeStatus;
+  account_id?: string | null;
+  account_label?: string | null;
+  status_message?: string | null;
+  queue_reason?: string | null;
+  error?: string | null;
+  progress: number;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+}
+
+export type ActivePage = 'canvas' | 'apps' | 'projects' | 'pool' | 'assets' | 'tasks';

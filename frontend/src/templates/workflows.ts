@@ -1,0 +1,445 @@
+import type { Node, Edge } from '@xyflow/react';
+import type { NodeKind, WorkflowNodeData } from '../types/workflow';
+
+export interface NodeCatalogItem {
+  kind: NodeKind;
+  name: string;
+  shortTag: string;
+  description: string;
+  tagClass: string;
+  minimapColor: string;
+  defaultData: Partial<WorkflowNodeData>;
+}
+
+export const NODE_CATALOG: NodeCatalogItem[] = [
+  {
+    kind: 'text',
+    name: '文本输入',
+    shortTag: '文本',
+    description: '撰写创意脚本、分镜提示词或旁白文本',
+    tagClass: 'bg-blue-500 text-white',
+    minimapColor: '#3B82F6',
+    defaultData: {
+      title: '创意文本设定',
+      textContent: '主角人设与场景：年轻东亚女生，城市霓虹街头，电影感自然光。',
+    },
+  },
+  {
+    kind: 'asset',
+    name: '参考图 / 素材',
+    shortTag: '素材',
+    description: '上传本地参考图或视频，连接至 AI 视频/AI 出图作为输入',
+    tagClass: 'bg-indigo-500 text-white',
+    minimapColor: '#6366F1',
+    defaultData: {
+      title: '本地参考素材',
+    },
+  },
+  {
+    kind: 'write',
+    name: 'AI 写作',
+    shortTag: '写作',
+    description: '调用能力池/大模型扩展剧情、分镜或润色',
+    tagClass: 'bg-violet-500 text-white',
+    minimapColor: '#8B5CF6',
+    defaultData: {
+      title: 'AI 分镜脚本扩写',
+      prompt: '根据上游设定，拆写 3 段 10 秒连贯竖屏街舞运镜描述，节奏紧凑。',
+      model: 'auto',
+      accountId: 'auto',
+    },
+  },
+  {
+    kind: 'image',
+    name: 'AI 出图',
+    shortTag: '生图',
+    description: '基于上游文本与参考图生成多张候选图片',
+    tagClass: 'bg-amber-400 text-amber-950',
+    minimapColor: '#F59E0B',
+    defaultData: {
+      title: '主角定妆与场景参考图',
+      prompt: '按给定人设和街景生成 2 张 9:16 全身定妆参考图，高清写实光影',
+      aspectRatio: '9:16',
+      candidateCount: 2,
+      model: 'auto',
+      accountId: 'auto',
+    },
+  },
+  {
+    kind: 'pick',
+    name: '选图确认',
+    shortTag: '选图',
+    description: '并排对比候选图并确认采用版本后放行下游',
+    tagClass: 'bg-pink-500 text-white',
+    minimapColor: '#EC4899',
+    defaultData: {
+      title: '锁定人设参考图',
+      prompt: '并排对比候选图并确认采用版本后放行下游',
+    },
+  },
+  {
+    kind: 'video',
+    name: 'AI 视频',
+    shortTag: '视频',
+    description: '结合选中图片与镜头描述生成短视频片段',
+    tagClass: 'bg-rose-500 text-white',
+    minimapColor: '#F43F5E',
+    defaultData: {
+      title: 'AI 短视频镜头',
+      prompt: '以 @Image1 为主角，9:16 竖屏，约 10 秒一镜到底流畅运动，自然跟拍。',
+      aspectRatio: '9:16',
+      duration: 10,
+      videoMode: 'auto',
+      model: 'auto',
+      accountId: 'auto',
+    },
+  },
+  {
+    kind: 'space',
+    name: 'Muse 空间',
+    shortTag: '空间',
+    description: '绑定账号下的 Muse Space，支持上游投喂更新、静态沙箱预览与隔离打开',
+    tagClass: 'bg-purple-500 text-white',
+    minimapColor: '#A855F7',
+    defaultData: {
+      title: 'Muse 创意看板空间',
+      prompt: '汇总上游分镜文本与定妆图，生成可预览的 HTML 交互分镜板',
+      accountId: 'auto',
+    },
+  },
+  {
+    kind: 'export',
+    name: '导出成品',
+    shortTag: '导出',
+    description: '汇总选中的图片、视频或文稿并批量导出原件',
+    tagClass: 'bg-cyan-500 text-white',
+    minimapColor: '#06B6D4',
+    defaultData: {
+      title: '30s 成片自动拼接',
+      prompt: '汇总选中的图片、视频或文稿，FFmpeg 自动拼接成片并批量导出原件',
+      stitchMode: 'concat_normalize',
+    },
+  },
+  {
+    kind: 'group',
+    name: '分组框',
+    shortTag: '分组',
+    description: '整理画布区域与章节结构（不消耗执行配额）',
+    tagClass: 'bg-slate-400 text-white',
+    minimapColor: '#94A3B8',
+    defaultData: {
+      title: '分镜视频并行区',
+      groupColor: '#EFF6FF',
+    },
+  },
+];
+
+export const NODE_CATALOG_MAP: Record<NodeKind, NodeCatalogItem> = NODE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.kind] = item;
+    return acc;
+  },
+  {} as Record<NodeKind, NodeCatalogItem>,
+);
+
+/** Crisp inline SVG poster so default template looks alive immediately even before first run */
+export const DEMO_STREET_POSTER_1 =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="540" height="320" viewBox="0 0 540 320">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="45%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#7c2d12"/>
+    </linearGradient>
+    <linearGradient id="neon" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+  </defs>
+  <rect width="540" height="320" fill="url(#bg)"/>
+  <g opacity="0.22" stroke="#fbbf24" stroke-width="2">
+    <path d="M20 40 L120 110 L60 220 L180 280"/>
+    <circle cx="90" cy="95" r="34" fill="none"/>
+    <rect x="385" y="45" width="110" height="70" rx="8" fill="none" stroke="#38bdf8"/>
+  </g>
+  <rect x="30" y="210" width="130" height="90" rx="8" fill="#0f172a" opacity="0.55"/>
+  <rect x="380" y="185" width="135" height="115" rx="8" fill="#0f172a" opacity="0.55"/>
+  <g transform="translate(215, 22)">
+    <ellipse cx="55" cy="46" rx="22" ry="26" fill="#fde68a"/>
+    <path d="M33 42 C33 18, 77 18, 77 42 C72 28, 38 28, 33 42Z" fill="#0f172a"/>
+    <path d="M72 28 C95 22, 102 52, 92 78 C84 58, 78 44, 72 38Z" fill="#0f172a"/>
+    <path d="M20 88 C24 72, 86 72, 90 88 L104 160 L78 164 L72 132 L38 132 L32 164 L6 160 Z" fill="#111827" stroke="#334155" stroke-width="2"/>
+    <rect x="39" y="132" width="32" height="22" rx="4" fill="#fcd34d" opacity="0.9"/>
+    <path d="M28 156 L82 156 L92 276 L58 276 L55 215 L52 276 L18 276 Z" fill="#1e293b"/>
+    <rect x="20" y="274" width="30" height="12" rx="5" fill="#f8fafc"/>
+    <rect x="60" y="274" width="30" height="12" rx="5" fill="#f8fafc"/>
+  </g>
+  <rect x="18" y="16" width="128" height="24" rx="12" fill="rgba(15,23,42,0.7)"/>
+  <text x="82" y="32" fill="#f8fafc" font-size="11" font-family="sans-serif" text-anchor="middle">9:16 街头定妆 · 方案 A</text>
+  <rect x="18" y="284" width="160" height="6" rx="3" fill="url(#neon)" opacity="0.85"/>
+</svg>`);
+
+export const DEMO_STREET_POSTER_2 =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="540" height="320" viewBox="0 0 540 320">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="55%" stop-color="#1e3a5f"/>
+      <stop offset="100%" stop-color="#064e3b"/>
+    </linearGradient>
+  </defs>
+  <rect width="540" height="320" fill="url(#bg2)"/>
+  <g opacity="0.24" stroke="#38bdf8" stroke-width="2">
+    <line x1="0" y1="240" x2="540" y2="170"/>
+    <line x1="40" y1="0" x2="210" y2="320"/>
+    <circle cx="430" cy="95" r="46" fill="none" stroke="#34d399"/>
+  </g>
+  <g transform="translate(215, 22)">
+    <ellipse cx="55" cy="46" rx="22" ry="26" fill="#fde68a"/>
+    <path d="M33 42 C33 18, 77 18, 77 42 C72 28, 38 28, 33 42Z" fill="#0f172a"/>
+    <path d="M72 28 C98 18, 108 48, 95 72 C86 52, 78 44, 72 38Z" fill="#0f172a"/>
+    <path d="M18 88 C24 72, 86 72, 92 88 L108 158 L80 162 L72 132 L38 132 L30 162 L4 158 Z" fill="#0f172a" stroke="#475569" stroke-width="2"/>
+    <rect x="39" y="132" width="32" height="22" rx="4" fill="#fde68a" opacity="0.9"/>
+    <path d="M28 156 L82 156 L92 276 L58 276 L55 215 L52 276 L18 276 Z" fill="#1f2937"/>
+    <rect x="20" y="274" width="30" height="12" rx="5" fill="#f8fafc"/>
+    <rect x="60" y="274" width="30" height="12" rx="5" fill="#f8fafc"/>
+  </g>
+  <rect x="18" y="16" width="128" height="24" rx="12" fill="rgba(15,23,42,0.7)"/>
+  <text x="82" y="32" fill="#f8fafc" font-size="11" font-family="sans-serif" text-anchor="middle">9:16 街头定妆 · 方案 B</text>
+</svg>`);
+
+export function createStreetDanceTemplate(): {
+  nodes: Node<WorkflowNodeData>[];
+  edges: Edge[];
+} {
+  const nodes: Node<WorkflowNodeData>[] = [
+    {
+      id: 'node_text_1',
+      type: 'workflowNode',
+      position: { x: 40, y: 245 },
+      data: {
+        kind: 'text',
+        title: '人设与场景设定',
+        textContent:
+          '主角人设与场景：同一位年轻东亚女生，高马尾、微碎刘海，身穿黑色短款露脐连帽卫衣、黑色工装休闲长裤与黑白低帮板鞋；背景为涂鸦砖墙巷口与暖色调街灯，手持轻微动态感。',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'node_img_1',
+      type: 'workflowNode',
+      position: { x: 355, y: 205 },
+      data: {
+        kind: 'image',
+        title: '主角定妆与场景参考图',
+        prompt: '按你给的人设和街景来生成 2 张 9:16 全身定妆参考图，电影级写实光影，服装与面容高度一致',
+        aspectRatio: '9:16',
+        candidateCount: 2,
+        model: 'auto',
+        accountId: 'auto',
+        previewUrl: DEMO_STREET_POSTER_1,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'node_pick_1',
+      type: 'workflowNode',
+      position: { x: 675, y: 205 },
+      data: {
+        kind: 'pick',
+        title: '锁定人设参考图',
+        prompt: '并排对比候选图并确认采用版本后放行下游',
+        previewUrl: DEMO_STREET_POSTER_1,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'node_vid_1',
+      type: 'workflowNode',
+      position: { x: 1010, y: 35 },
+      data: {
+        kind: 'video',
+        title: '镜头 1 · 回眸起舞 (0-10s)',
+        prompt: '以 @Image1 为主角，9:16 竖屏，约 10 秒一镜到底：女生转身回眸微笑，随鼓点利落起舞，手持微推进镜头。',
+        aspectRatio: '9:16',
+        duration: 10,
+        videoMode: 'auto',
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+        statusMessage: '等待运行：生成 0-10s 街舞开场镜头',
+      },
+    },
+    {
+      id: 'node_vid_2',
+      type: 'workflowNode',
+      position: { x: 1010, y: 240 },
+      data: {
+        kind: 'video',
+        title: '镜头 2 · 滑步与手势互动 (10-20s)',
+        prompt: '延续 @Image1 主角形象，9:16 竖屏，10 秒连续滑步与手势律动，环绕低角度仰拍，街灯霓虹光斑穿梭。',
+        aspectRatio: '9:16',
+        duration: 10,
+        videoMode: 'auto',
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+        statusMessage: '等待运行：多账号池可与镜头 1 并行生成',
+      },
+    },
+    {
+      id: 'node_vid_3',
+      type: 'workflowNode',
+      position: { x: 1010, y: 445 },
+      data: {
+        kind: 'video',
+        title: '镜头 3 · 跳跃与贴近定格 (20-30s)',
+        prompt: '延续 @Image1 主角形象，9:16 竖屏，10 秒高能跳跃落拍并贴近镜头酷飒定格，浅景深电影质感。',
+        aspectRatio: '9:16',
+        duration: 10,
+        videoMode: 'auto',
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+        statusMessage: '等待运行：多账号池可并行加速出片',
+      },
+    },
+    {
+      id: 'node_export_1',
+      type: 'workflowNode',
+      position: { x: 1365, y: 248 },
+      data: {
+        kind: 'export',
+        title: '30s 成片自动拼接',
+        prompt: '汇总选中的图片、视频或文稿并批量导出原件',
+        stitchMode: 'concat_normalize',
+        status: 'idle',
+      },
+    },
+  ];
+
+  const edges: Edge[] = [
+    { id: 'e_text_img', source: 'node_text_1', target: 'node_img_1', type: 'default' },
+    { id: 'e_img_pick', source: 'node_img_1', target: 'node_pick_1', type: 'default' },
+    { id: 'e_pick_vid1', source: 'node_pick_1', target: 'node_vid_1', type: 'default' },
+    { id: 'e_pick_vid2', source: 'node_pick_1', target: 'node_vid_2', type: 'default' },
+    { id: 'e_pick_vid3', source: 'node_pick_1', target: 'node_vid_3', type: 'default' },
+    { id: 'e_vid1_exp', source: 'node_vid_1', target: 'node_export_1', type: 'default' },
+    { id: 'e_vid2_exp', source: 'node_vid_2', target: 'node_export_1', type: 'default' },
+    { id: 'e_vid3_exp', source: 'node_vid_3', target: 'node_export_1', type: 'default' },
+  ];
+
+  return { nodes, edges };
+}
+
+export function createEcommerceTemplate(): {
+  nodes: Node<WorkflowNodeData>[];
+  edges: Edge[];
+} {
+  const nodes: Node<WorkflowNodeData>[] = [
+    {
+      id: 'ec_text_1',
+      type: 'workflowNode',
+      position: { x: 40, y: 150 },
+      data: {
+        kind: 'text',
+        title: '产品卖点与脚本',
+        textContent: '极简磨砂银便携咖啡机，主打 30 秒冷热双萃、户外露营与办公桌双场景，高级感冷暖光影。',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_write_1',
+      type: 'workflowNode',
+      position: { x: 350, y: 150 },
+      data: {
+        kind: 'write',
+        title: 'AI 分镜脚本拆解',
+        prompt: '将上游卖点拆解为 2 条 8 秒商业特写视频分镜，突出油脂流淌与雾气细节。',
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_img_1',
+      type: 'workflowNode',
+      position: { x: 660, y: 150 },
+      data: {
+        kind: 'image',
+        title: '商品主视觉静帧',
+        prompt: '9:16 商业广告棚拍，便携磨砂银咖啡机置于原木露营桌，清晨阳光透过松林，生成 2 张候选图。',
+        aspectRatio: '9:16',
+        candidateCount: 2,
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_pick_1',
+      type: 'workflowNode',
+      position: { x: 970, y: 150 },
+      data: {
+        kind: 'pick',
+        title: '主视觉选图确认',
+        prompt: '锁定最满意的商品静帧，确保下游镜头商品外观一致',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_vid_1',
+      type: 'workflowNode',
+      position: { x: 1290, y: 50 },
+      data: {
+        kind: 'video',
+        title: '镜头 1 · 萃取拉丝特写 (8s)',
+        prompt: '@Image1 的咖啡机开启萃取，浓郁金黄咖啡油脂缓慢注入透明杯，微距慢动作。',
+        aspectRatio: '9:16',
+        duration: 8,
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_vid_2',
+      type: 'workflowNode',
+      position: { x: 1290, y: 260 },
+      data: {
+        kind: 'video',
+        title: '镜头 2 · 氛围环拍定格 (8s)',
+        prompt: '围绕 @Image1 咖啡机平滑弧形运镜，晨雾与光线流动，画面干净高级。',
+        aspectRatio: '9:16',
+        duration: 8,
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'ec_export_1',
+      type: 'workflowNode',
+      position: { x: 1620, y: 155 },
+      data: {
+        kind: 'export',
+        title: '16s 商业广告成片',
+        prompt: '拼接双镜头并导出高清 MP4 与原素材包',
+        stitchMode: 'concat_normalize',
+        status: 'idle',
+      },
+    },
+  ];
+  const edges: Edge[] = [
+    { id: 'ec_e1', source: 'ec_text_1', target: 'ec_write_1', type: 'default' },
+    { id: 'ec_e2', source: 'ec_write_1', target: 'ec_img_1', type: 'default' },
+    { id: 'ec_e3', source: 'ec_img_1', target: 'ec_pick_1', type: 'default' },
+    { id: 'ec_e4', source: 'ec_pick_1', target: 'ec_vid_1', type: 'default' },
+    { id: 'ec_e5', source: 'ec_pick_1', target: 'ec_vid_2', type: 'default' },
+    { id: 'ec_e6', source: 'ec_vid_1', target: 'ec_export_1', type: 'default' },
+    { id: 'ec_e7', source: 'ec_vid_2', target: 'ec_export_1', type: 'default' },
+  ];
+  return { nodes, edges };
+}
