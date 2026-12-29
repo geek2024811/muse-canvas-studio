@@ -83,6 +83,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ selected_candidate_id: selectedCandidateId }),
     }),
+  autoMatchPrompt: (projectId: string, nodeId: string, graphJson?: CanvasProject['graph_json']) =>
+    request<{ prompt: string; auto_matched: boolean; source: string; error?: string }>(
+      `/projects/${projectId}/nodes/${nodeId}/auto-prompt`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ graph_json: graphJson }),
+      },
+    ),
   subscribeRunEvents: (runId: string, onEvent: (ev: any) => void, onError?: () => void) => {
     const es = new EventSource(`${API_BASE}/runs/${runId}/events`);
     es.onmessage = (e) => {
@@ -167,6 +175,10 @@ export const api = {
   },
   deleteAsset: (id: string) =>
     request<{ ok: boolean }>(`/assets/${id}`, { method: 'DELETE' }),
+  extractHeadshot: (assetId: string) =>
+    request<AssetItem & { face_detected?: boolean }>(`/assets/${assetId}/extract-headshot`, {
+      method: 'POST',
+    }),
   cleanupAssets: (scope: 'temp' | 'generated' = 'temp') =>
     request<{ ok: boolean; deleted_count: number; freed_bytes: number; scope: string }>('/assets/cleanup', {
       method: 'POST',

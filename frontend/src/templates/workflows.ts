@@ -403,6 +403,7 @@ export function createViralSwapTemplate(): {
           '@Video1 是输入视频。将 @Video1 中出镜的女生完整替换为 @Image1 中的新主角（必须严格换成 @Image1 的五官脸型、发型与衣服款式，严禁保留原人物的脸和旧衣服），彻底清除手机顶部状态栏、水印和字幕；仅保留 @Video1 的镜头角度、动作节奏与背景环境。',
         aspectRatio: 'auto',
         autoDuration: true,
+        autoPrompt: true,
         duration: 6,
         videoMode: 'edit',
         segmentIndex: 1,
@@ -488,6 +489,7 @@ export function createViralRemakeI2VTemplate(): {
         prompt:
           '严格保持 @Image1 的镜头构图、景别角度、室内环境与人物动作姿势，将画面人物完整替换为 @Image2 中的新主角（完全采用 @Image2 的人脸五官、发型和服装，严禁保留原图人物的脸和衣服），升级为电影感高清画质，彻底去除手机状态栏、水印与字幕。',
         aspectRatio: 'auto',
+        autoPrompt: true,
         candidateCount: 2,
         segmentIndex: 1,
         model: 'muse-image-2.0',
@@ -516,6 +518,7 @@ export function createViralRemakeI2VTemplate(): {
         prompt: '以 @Image1 为起始首帧自然动起来，保持人物五官、发型与服装高度一致，运镜流畅电影质感。',
         aspectRatio: 'auto',
         autoDuration: true,
+        autoPrompt: true,
         duration: 6,
         videoMode: 'auto',
         segmentIndex: 1,

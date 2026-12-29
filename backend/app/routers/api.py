@@ -16,7 +16,13 @@ from pydantic import BaseModel
 from ..config import ASSETS_DIR, ensure_dirs, find_ffmpeg
 from ..db import database as db
 from ..engine.dag_runner import ORCHESTRATOR
-from ..media.processor import extract_video_thumbnail, probe_media_metadata
+from ..engine.prompt_matcher import generate_auto_remake_prompt
+from ..media.processor import (
+    extract_portrait_headshot,
+    extract_video_thumbnail,
+    probe_media_metadata,
+    resolve_local_media_path,
+)
 from ..providers.muse2api_client import Muse2ApiClient, Muse2ApiError
 
 router = APIRouter(prefix="/api")
@@ -119,6 +125,91 @@ async def delete_project(project_id: str):
 
 
 # ---------------- Runs & SSE ----------------
+class AutoPromptReq(BaseModel):
+    graph_json: dict[str, Any] | None = None
+
+
+@router.post("/projects/{project_id}/nodes/{node_id}/auto-prompt")
+async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptReq):
+    proj = await db.get_project(project_id)
+    if not proj:
+        raise HTTPException(404, "项目不存在")
+    graph = req.graph_json or proj["graph_json"]
+    nodes = graph.get("nodes") or []
+    edges = graph.get("edges") or []
+    node_map = {n["id"]: n for n in nodes}
+    target = node_map.get(node_id)
+    if not target:
+        raise HTTPException(404, "节点不存在")
+
+    parents_map: dict[str, list[str]] = {}
+    for e in edges:
+        parents_map.setdefault(e["target"], []).append(e["source"])
+
+    visited: set[str] = set()
+    stack = list(parents_map.get(node_id, []))
+    ancestors: list[dict[str, Any]] = []
+    while stack:
+        cur = stack.pop()
+        if cur in visited or cur not in node_map:
+            continue
+        visited.add(cur)
+        ancestors.append(node_map[cur])
+        stack.extend(parents_map.get(cur, []))
+
+    tdata = target.get("data") or {}
+    seg_idx = int(tdata.get("segmentIndex") or 1)
+    src_video_path: Path | None = None
+    src_frame_path: Path | None = None
+    char_img_path: Path | None = None
+    strip_audio = True
+
+    for anc in ancestors:
+        ad = anc.get("data") or {}
+        ak = ad.get("kind")
+        if ak == "split":
+            strip_audio = bool(ad.get("stripAudio", True))
+            shots = ad.get("shots") or []
+            if shots:
+                chosen = next((s for s in shots if s.get("index") == seg_idx), shots[0])
+                if chosen.get("keyframe_url") and not src_frame_path:
+                    src_frame_path = resolve_local_media_path(chosen["keyframe_url"])
+                if chosen.get("video_url") and not src_video_path:
+                    src_video_path = resolve_local_media_path(chosen["video_url"])
+        elif ak == "asset":
+            if ad.get("outputVideoUrl"):
+                p = resolve_local_media_path(ad["outputVideoUrl"])
+                if p and not src_video_path:
+                    src_video_path = p
+                if ad.get("previewUrl") and not src_frame_path:
+                    src_frame_path = resolve_local_media_path(ad["previewUrl"])
+            elif ad.get("previewUrl"):
+                p = resolve_local_media_path(ad["previewUrl"])
+                if p and not char_img_path:
+                    char_img_path = p
+        elif ak in ("pick", "image") and ad.get("previewUrl") and not char_img_path:
+            p = resolve_local_media_path(ad["previewUrl"])
+            if p:
+                char_img_path = p
+
+    pool_cfg = await db.get_pool_settings()
+    muse_client = Muse2ApiClient(
+        pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
+        pool_cfg.get("muse2api_api_key", ""),
+    )
+    return await generate_auto_remake_prompt(
+        node_kind=tdata.get("kind") or "video",
+        video_mode=tdata.get("videoMode") or "auto",
+        source_video_path=src_video_path,
+        source_frame_path=src_frame_path,
+        character_image_path=char_img_path,
+        strip_audio=strip_audio and not bool(tdata.get("stripRefAudio", False)),
+        mode=pool_cfg.get("mode", "mock"),
+        muse_client=muse_client,
+        account_id=tdata.get("accountId"),
+    )
+
+
 @router.post("/projects/{project_id}/runs")
 async def start_run(project_id: str, req: StartRunReq):
     proj = await db.get_project(project_id)
@@ -413,6 +504,30 @@ async def cleanup_assets_endpoint(req: CleanupAssetsReq):
             except Exception:
                 pass
     return {"ok": True, "deleted_count": len(removed), "freed_bytes": freed_bytes, "scope": scope}
+
+
+@router.post("/assets/{asset_id}/extract-headshot")
+async def extract_asset_headshot(asset_id: str):
+    existing = await db.get_asset(asset_id)
+    if not existing or not existing.get("file_path"):
+        raise HTTPException(404, "未找到该素材文件")
+    src_path = Path(existing["file_path"])
+    if not src_path.is_file():
+        raise HTTPException(404, "素材文件已不存在")
+    if existing.get("kind") != "image":
+        raise HTTPException(400, "仅支持对图片素材提取正脸特写")
+
+    fname, out_path, size_bytes, meta = await asyncio.to_thread(extract_portrait_headshot, src_path)
+    created = await db.create_asset(
+        kind="image",
+        filename=fname,
+        file_path=str(out_path),
+        size_bytes=size_bytes,
+        project_id=existing.get("project_id"),
+        source_node_id=existing.get("source_node_id"),
+    )
+    created.update(meta)
+    return created
 
 
 @router.delete("/assets/{asset_id}")

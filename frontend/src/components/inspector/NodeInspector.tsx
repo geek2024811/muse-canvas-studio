@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Crop,
   Download,
   ExternalLink,
+  Loader2,
   Play,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -18,6 +21,7 @@ export function NodeInspector() {
   const inspectorOpen = useAppStore((s) => s.inspectorOpen);
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const nodes = useAppStore((s) => s.nodes);
+  const edges = useAppStore((s) => s.edges);
   const setInspectorOpen = useAppStore((s) => s.setInspectorOpen);
   const updateNodeData = useAppStore((s) => s.updateNodeData);
   const deleteNode = useAppStore((s) => s.deleteNode);
@@ -32,6 +36,8 @@ export function NodeInspector() {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [dropActive, setDropActive] = useState(false);
+  const [matchingPrompt, setMatchingPrompt] = useState(false);
+  const [croppingFace, setCroppingFace] = useState(false);
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -193,11 +199,52 @@ export function NodeInspector() {
               />
             ) : (
               data.previewUrl && (
-                <img
-                  src={data.previewUrl}
-                  alt="参考图"
-                  className="max-h-56 w-full rounded-xl border border-slate-200 bg-slate-950 object-contain"
-                />
+                <div className="space-y-2">
+                  <img
+                    src={data.previewUrl}
+                    alt="参考图"
+                    className="max-h-56 w-full rounded-xl border border-slate-200 bg-slate-950 object-contain"
+                  />
+                  {data.assetId && (
+                    <button
+                      type="button"
+                      disabled={croppingFace}
+                      onClick={async () => {
+                        setCroppingFace(true);
+                        try {
+                          const hs = await api.extractHeadshot(data.assetId!);
+                          updateNodeData(node.id, {
+                            previewUrl: hs.url,
+                            assetId: hs.id,
+                            detectedAspectRatio: hs.aspect_ratio || '3:4',
+                            statusMessage: hs.face_detected
+                              ? `已自动定位人脸并裁出竖屏特写 (${hs.width}×${hs.height})`
+                              : `已裁出竖屏上半身特写 (${hs.width}×${hs.height})`,
+                          });
+                          await refreshAssets();
+                          pushToast(
+                            hs.face_detected
+                              ? '已无损提取竖屏正脸特写（原图仍保留在素材库）'
+                              : '未检出正脸，已自动按竖屏上半身居中裁切（原图保留在素材库）',
+                            'success',
+                          );
+                        } catch (err: any) {
+                          pushToast(`提取正脸特写失败：${err?.message}`, 'error');
+                        } finally {
+                          setCroppingFace(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 py-2 text-[13px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      {croppingFace ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Crop className="h-4 w-4" />
+                      )}
+                      {croppingFace ? '正在定位人脸裁切...' : '一键提取竖屏正脸特写（0 消耗 · 提升换脸相似度）'}
+                    </button>
+                  )}
+                </div>
               )
             )}
           </div>
@@ -292,16 +339,76 @@ export function NodeInspector() {
 
         {/* Prompt editor */}
         {['write', 'image', 'video', 'space', 'export'].includes(data.kind) && (
-          <div>
-            <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
-              {data.kind === 'export' ? '导出备注' : '生成提示词（支持 @Image1 引用上游参考图）'}
-            </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[13px] font-semibold text-slate-600">
+                {data.kind === 'export' ? '导出备注' : '生成提示词（支持 @Video1 / @Image1）'}
+              </label>
+              {(data.kind === 'video' || data.kind === 'image') && currentProjectId && (
+                <button
+                  type="button"
+                  disabled={matchingPrompt}
+                  onClick={async () => {
+                    setMatchingPrompt(true);
+                    try {
+                      const res = await api.autoMatchPrompt(currentProjectId, node.id, { nodes, edges });
+                      updateNodeData(node.id, {
+                        prompt: res.prompt,
+                        autoPrompt: false,
+                      });
+                      pushToast(
+                        res.auto_matched
+                          ? '已看图生成专属提示词！不合适可直接在下方修改（已锁定避免运行覆盖）'
+                          : res.error
+                            ? `视觉分析暂不可用（${res.error}），已填入通用换角模板`
+                            : '已填入通用换角模板提示词，可直接按需修改',
+                        res.auto_matched ? 'success' : 'info',
+                      );
+                    } catch (err: any) {
+                      pushToast(`自动匹配提示词失败：${err?.message}`, 'error');
+                    } finally {
+                      setMatchingPrompt(false);
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[12px] font-semibold text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+                  title="用 Muse Spark 自动看原视频截图和新主角照，生成专属提示词供你先看一眼再决定改不改"
+                >
+                  {matchingPrompt ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {matchingPrompt ? '看图分析中...' : 'AI 看图自动匹配'}
+                </button>
+              )}
+            </div>
             <textarea
-              rows={4}
+              rows={5}
               value={data.prompt || ''}
-              onChange={(e) => updateNodeData(node.id, { prompt: e.target.value })}
+              onChange={(e) =>
+                updateNodeData(node.id, {
+                  prompt: e.target.value,
+                  ...(data.autoPrompt ? { autoPrompt: false } : {}),
+                })
+              }
               className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
             />
+            {(data.kind === 'video' || data.kind === 'image') && (
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-100 bg-violet-50/50 px-3 py-2 text-[12.5px] text-violet-800">
+                <span className="flex items-center gap-2 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(data.autoPrompt)}
+                    onChange={(e) => updateNodeData(node.id, { autoPrompt: e.target.checked })}
+                    className="h-4 w-4 rounded border-slate-300 text-violet-600"
+                  />
+                  <span>运行时自动看图匹配专属提示词</span>
+                </span>
+                <span className="shrink-0 text-[11.5px] text-violet-500">
+                  {data.autoPrompt ? '换素材自动更新' : '已锁定手改内容'}
+                </span>
+              </label>
+            )}
           </div>
         )}
 

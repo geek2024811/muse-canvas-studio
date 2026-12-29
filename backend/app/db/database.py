@@ -392,6 +392,8 @@ async def sync_node_runtime_to_project(
                     data["sourceDurationMs"] = output["source_duration_ms"]
                 if output.get("resolved_duration"):
                     data["duration"] = output["resolved_duration"]
+                if output.get("resolved_prompt"):
+                    data["prompt"] = output["resolved_prompt"]
             changed = True
             break
         if changed:

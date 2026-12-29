@@ -53,6 +53,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   aspectRatio?: 'auto' | '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '21:9';
   duration?: number;       // 4-30 seconds for video
   autoDuration?: boolean;  // automatically match upstream source/split duration (4-15s)
+  autoPrompt?: boolean;    // automatically inspect source video + character photo via Muse Spark before running
   candidateCount?: number; // 1-4 candidates for image node
   videoMode?: 'auto' | 'edit' | 'extend';
   stitchMode?: 'concat_normalize' | 'zip_only';

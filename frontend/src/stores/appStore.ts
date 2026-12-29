@@ -616,6 +616,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 的新主角（严格换成 @Image1 的五官、发型与服装，彻底清除原脸型、旧衣服与手机状态栏）；保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
             aspectRatio: 'auto',
             autoDuration: true,
+            autoPrompt: true,
             duration: Math.max(4, Math.min(15, Math.ceil(shot.duration_ms / 1000))),
             sourceDurationMs: shot.duration_ms,
             videoMode: 'edit',
@@ -665,6 +666,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               prompt:
                 '严格保持 @Image1 的镜头构图、景别与人物动作姿态，将人物完整替换为 @Image2 的新主角（完全采用 @Image2 的人脸五官、发型与服装，严禁保留原人物脸和旧衣服），升级电影质感并彻底清除手机状态栏、水印与字幕。',
               aspectRatio: 'auto',
+              autoPrompt: true,
               candidateCount: 2,
               segmentIndex: shot.index,
               previewUrl: shot.keyframe_url || undefined,
@@ -803,6 +805,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (ev.output.total_duration_ms) patch.totalDurationMs = ev.output.total_duration_ms;
             if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
             if (ev.output.resolved_duration) patch.duration = ev.output.resolved_duration;
+            if (ev.output.resolved_prompt) patch.prompt = ev.output.resolved_prompt;
           }
           set((s) => ({
             nodes: s.nodes.map((n) =>

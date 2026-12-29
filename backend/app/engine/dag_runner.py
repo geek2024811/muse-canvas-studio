@@ -22,6 +22,7 @@ from ..media.processor import (
     stitch_videos_ffmpeg,
 )
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
+from .prompt_matcher import generate_auto_remake_prompt
 
 
 def _clip_text(val: str | None, limit: int = 500) -> str | None:
@@ -65,6 +66,8 @@ class RunContext:
         self.node_outputs: dict[str, dict[str, Any]] = {}
         self.completed_ids: set[str] = set()
         self.failed_ids: set[str] = set()
+        self.auto_prompt_cache: dict[str, str] = {}
+        self.auto_prompt_lock = asyncio.Lock()
         self.task: asyncio.Task[None] | None = None
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -678,7 +681,47 @@ class WorkflowOrchestrator:
                     if raw_aspect == "auto"
                     else raw_aspect
                 )
-                full_prompt = "\n".join(p for p in [upstream["text"], data.get("prompt") or ""] if p).strip()
+                resolved_img_prompt: str | None = None
+                base_img_prompt = data.get("prompt") or ""
+                if bool(data.get("autoPrompt", False)) and (upstream["shots"] or upstream["video_paths"]):
+                    seg_idx = int(data.get("segmentIndex") or 0)
+                    src_frame_p: Path | None = None
+                    src_vid_p: Path | None = upstream["video_paths"][0] if upstream["video_paths"] else None
+                    if upstream["shots"]:
+                        t_shot = next(
+                            (s for s in upstream["shots"] if s["index"] == (seg_idx or 1)),
+                            upstream["shots"][0],
+                        )
+                        if t_shot.get("keyframe_path"):
+                            src_frame_p = Path(t_shot["keyframe_path"])
+                    char_img_p = upstream["image_paths"][0] if upstream["image_paths"] else None
+                    cache_key = f"img|{src_frame_p or src_vid_p}|{char_img_p}"
+                    async with ctx.auto_prompt_lock:
+                        cached = ctx.auto_prompt_cache.get(cache_key)
+                        if not cached:
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "running",
+                                progress=8,
+                                status_message="Muse Spark 正在看图自动匹配专属重绘提示词...",
+                            )
+                            matched = await generate_auto_remake_prompt(
+                                node_kind="image",
+                                video_mode="auto",
+                                source_video_path=src_vid_p,
+                                source_frame_path=src_frame_p,
+                                character_image_path=char_img_p,
+                                strip_audio=True,
+                                mode=ctx.mode,
+                                muse_client=muse_client,
+                                account_id=data.get("accountId"),
+                            )
+                            cached = matched["prompt"]
+                            ctx.auto_prompt_cache[cache_key] = cached
+                    base_img_prompt = cached
+                    resolved_img_prompt = cached
+                full_prompt = "\n".join(p for p in [upstream["text"], base_img_prompt] if p).strip()
                 await self._emit_node(
                     ctx,
                     node,
@@ -814,6 +857,7 @@ class WorkflowOrchestrator:
                         "preview_url": first_cand["url"],
                         "candidates": candidates,
                         "detected_aspect_ratio": aspect,
+                        **({"resolved_prompt": resolved_img_prompt} if resolved_img_prompt else {}),
                     },
                 )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
@@ -918,6 +962,7 @@ class WorkflowOrchestrator:
 
                 # Resolve optional reference video (@Video1): either specific segment from upstream split node or whole video asset
                 ref_vid_path: Path | None = None
+                ref_frame_path: Path | None = None
                 source_duration_ms: int | None = data.get("sourceDurationMs")
                 if upstream["shots"]:
                     chosen_shot = next(
@@ -926,6 +971,8 @@ class WorkflowOrchestrator:
                     )
                     if chosen_shot.get("video_path"):
                         ref_vid_path = Path(chosen_shot["video_path"])
+                    if chosen_shot.get("keyframe_path"):
+                        ref_frame_path = Path(chosen_shot["keyframe_path"])
                     source_duration_ms = chosen_shot.get("duration_ms") or source_duration_ms
                 elif upstream["video_paths"]:
                     ref_vid_path = upstream["video_paths"][0]
@@ -942,6 +989,55 @@ class WorkflowOrchestrator:
 
                 # Auto-enable edit mode when upstream reference video is attached and mode is 'auto'
                 effective_video_mode = "edit" if (ref_vid_path and video_mode == "auto") else video_mode
+
+                # Auto-match tailored swap prompt via Muse Spark vision (~10s, cached across all sibling shots in this run)
+                resolved_vid_prompt: str | None = None
+                if bool(data.get("autoPrompt", False)) and (ref_vid_path or ref_img_path):
+                    # Use shot 1's keyframe (or parent split id) as shared cache key so 3 sibling shots share 1 vision call & stay 100% consistent
+                    shared_frame = (
+                        Path(upstream["shots"][0]["keyframe_path"])
+                        if upstream["shots"] and upstream["shots"][0].get("keyframe_path")
+                        else ref_frame_path
+                    )
+                    split_strip = True
+                    for pn in ctx.graph.get("nodes") or []:
+                        if pn["id"] in parent_ids and (pn.get("data") or {}).get("kind") == "split":
+                            split_strip = bool((pn.get("data") or {}).get("stripAudio", True))
+                            break
+                    cache_key = f"vid|{effective_video_mode}|{shared_frame or ref_vid_path}|{ref_img_path}|{split_strip}"
+                    async with ctx.auto_prompt_lock:
+                        cached = ctx.auto_prompt_cache.get(cache_key)
+                        if not cached:
+                            await self._emit_node(
+                                ctx,
+                                node,
+                                "running",
+                                progress=8,
+                                status_message="Muse Spark 正在看图自动匹配专属换角提示词...",
+                            )
+                            matched = await generate_auto_remake_prompt(
+                                node_kind="video",
+                                video_mode=effective_video_mode,
+                                source_video_path=ref_vid_path,
+                                source_frame_path=shared_frame,
+                                character_image_path=ref_img_path,
+                                strip_audio=split_strip and not strip_ref_audio,
+                                mode=ctx.mode,
+                                muse_client=muse_client,
+                                account_id=data.get("accountId"),
+                            )
+                            cached = matched["prompt"]
+                            ctx.auto_prompt_cache[cache_key] = cached
+                    prompt = cached
+                    resolved_vid_prompt = cached
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "running",
+                        progress=12,
+                        status_message="已自动匹配专属提示词，准备生成视频...",
+                        output={"resolved_prompt": resolved_vid_prompt},
+                    )
 
                 if ctx.mode == "mock":
                     if not mock_pool.has_free():
@@ -1020,6 +1116,7 @@ class WorkflowOrchestrator:
                                 "source_duration_ms": source_duration_ms,
                                 "detected_aspect_ratio": aspect,
                                 "resolved_duration": duration,
+                                **({"resolved_prompt": resolved_vid_prompt} if resolved_vid_prompt else {}),
                             },
                         )
                         await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
@@ -1155,6 +1252,7 @@ class WorkflowOrchestrator:
                             "source_duration_ms": source_duration_ms,
                             "detected_aspect_ratio": aspect,
                             "resolved_duration": duration,
+                            **({"resolved_prompt": resolved_vid_prompt} if resolved_vid_prompt else {}),
                         },
                     )
                     await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))

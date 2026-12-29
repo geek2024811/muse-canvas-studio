@@ -175,6 +175,93 @@ def probe_media_metadata(file_path: Path, kind: str) -> dict[str, Any]:
     return {"aspect_ratio": None, "width": None, "height": None, "duration_ms": None}
 
 
+def extract_portrait_headshot(image_path: Path) -> tuple[str, Path, int, dict[str, Any]]:
+    """Locally detect the primary face and crop a crisp 3:4 vertical close-up headshot (0 API quota, lossless pixels)."""
+    ensure_dirs()
+    with Image.open(image_path) as raw_im:
+        im = ImageOps.exif_transpose(raw_im).convert("RGB")
+        w, h = im.size
+
+    face_box: tuple[int, int, int, int] | None = None
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.array(im)
+        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+        scale = 1.0
+        max_dim = max(w, h)
+        if max_dim > 1200:
+            scale = 1200.0 / max_dim
+            gray_small = cv2.resize(gray, (max(1, int(w * scale)), max(1, int(h * scale))))
+        else:
+            gray_small = gray
+
+        for cascade_name in ("haarcascade_frontalface_alt2.xml", "haarcascade_frontalface_default.xml"):
+            cpath = str(Path(cv2.data.haarcascades) / cascade_name)
+            det = cv2.CascadeClassifier(cpath)
+            faces = det.detectMultiScale(gray_small, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48))
+            if len(faces) > 0:
+                fx, fy, fw, fh = max(faces, key=lambda r: int(r[2]) * int(r[3]))
+                face_box = (
+                    int(fx / scale),
+                    int(fy / scale),
+                    int(fw / scale),
+                    int(fh / scale),
+                )
+                break
+    except Exception:
+        face_box = None
+
+    target_ratio = 3.0 / 4.0  # Crisp vertical portrait headshot (head + neck + upper collar)
+    if face_box:
+        fx, fy, fw, fh = face_box
+        cx = fx + fw * 0.5
+        top = max(0.0, fy - fh * 0.62)
+        bottom = min(float(h), fy + fh * 1.95)
+        crop_h = max(fh * 2.2, bottom - top)
+        crop_w = crop_h * target_ratio
+        if crop_w > w:
+            crop_w = float(w)
+            crop_h = min(float(h), crop_w / target_ratio)
+        if crop_h > h:
+            crop_h = float(h)
+            crop_w = min(float(w), crop_h * target_ratio)
+        left = max(0.0, min(float(w) - crop_w, cx - crop_w * 0.5))
+        top = max(0.0, min(float(h) - crop_h, top))
+    else:
+        # Upper-center 3:4 portrait fallback
+        if w / max(1, h) > target_ratio:
+            crop_h = float(h)
+            crop_w = crop_h * target_ratio
+        else:
+            crop_w = float(w)
+            crop_h = min(float(h), crop_w / target_ratio)
+        left = (w - crop_w) * 0.5
+        top = 0.0
+
+    box = (int(round(left)), int(round(top)), int(round(left + crop_w)), int(round(top + crop_h)))
+    cropped = im.crop(box)
+    if cropped.height > 1440:
+        cropped.thumbnail((1080, 1440), Image.Resampling.LANCZOS)
+
+    fname = f"headshot_{uuid.uuid4().hex[:8]}.jpg"
+    out_path = ASSETS_DIR / fname
+    cropped.save(out_path, format="JPEG", quality=94, optimize=True)
+    cw, ch = cropped.size
+    return (
+        fname,
+        out_path,
+        out_path.stat().st_size,
+        {
+            "face_detected": face_box is not None,
+            "aspect_ratio": _closest_aspect_ratio(cw, ch),
+            "width": cw,
+            "height": ch,
+        },
+    )
+
+
 def extract_video_thumbnail(video_path: Path, at_sec: float = 0.2) -> tuple[str, Path] | None:
     """Extract a crisp JPEG thumbnail frame from a local video."""
     ensure_dirs()
