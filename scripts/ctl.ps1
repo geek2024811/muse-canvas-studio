@@ -111,10 +111,11 @@ function Start-All {
         if ($existingMuse) {
             Write-Host "[muse2api] Already running on port $MusePort (PID $existingMuse)." -ForegroundColor Green
         } else {
-            $mPyw = Join-Path $Muse2ApiRoot '.venv\Scripts\pythonw.exe'
-            if (-not (Test-Path $mPyw)) { $mPyw = Join-Path $Muse2ApiRoot '.venv\Scripts\python.exe' }
+            $mPy = Join-Path $Muse2ApiRoot '.venv\Scripts\python.exe'
+            $mOut = Join-Path $Muse2ApiRoot 'server.log'
+            $mErr = Join-Path $Muse2ApiRoot 'server.err.log'
             Write-Host "[muse2api] Starting background service on port $MusePort..." -ForegroundColor Cyan
-            Start-Process -FilePath $mPyw -ArgumentList '-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', "$MusePort" -WorkingDirectory $Muse2ApiRoot -WindowStyle Hidden
+            Start-Process -FilePath $mPy -ArgumentList '-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', "$MusePort" -WorkingDirectory $Muse2ApiRoot -WindowStyle Hidden -RedirectStandardOutput $mOut -RedirectStandardError $mErr
         }
     } else {
         Write-Host "[muse2api] Local folder not found at $Muse2ApiRoot (skipping; connect remote in Pool page)." -ForegroundColor Yellow
@@ -125,10 +126,11 @@ function Start-All {
     if ($existingCanvas) {
         Write-Host "[MuseCanvas] Already running on port $CanvasPort (PID $existingCanvas)." -ForegroundColor Green
     } else {
-        $cPyw = Join-Path $CanvasBackend '.venv\Scripts\pythonw.exe'
-        if (-not (Test-Path $cPyw)) { $cPyw = Join-Path $CanvasBackend '.venv\Scripts\python.exe' }
+        $cPy = Join-Path $CanvasBackend '.venv\Scripts\python.exe'
+        $cOut = Join-Path $DataDir 'canvas-server.log'
+        $cErr = Join-Path $DataDir 'canvas-server.err.log'
         Write-Host "[MuseCanvas] Starting web studio on port $CanvasPort..." -ForegroundColor Cyan
-        Start-Process -FilePath $cPyw -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$CanvasPort" -WorkingDirectory $CanvasBackend -WindowStyle Hidden
+        Start-Process -FilePath $cPy -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$CanvasPort" -WorkingDirectory $CanvasBackend -WindowStyle Hidden -RedirectStandardOutput $cOut -RedirectStandardError $cErr
     }
 
     # 4. Wait for health checks
