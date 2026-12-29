@@ -173,6 +173,15 @@ export const api = {
       body: form,
     });
   },
+  importAssetFromUrl: (urlText: string, projectId?: string, sourceNodeId?: string) =>
+    request<AssetItem & { title?: string; author?: string; platform?: string }>('/assets/import-url', {
+      method: 'POST',
+      body: JSON.stringify({
+        url_text: urlText,
+        project_id: projectId,
+        source_node_id: sourceNodeId,
+      }),
+    }),
   deleteAsset: (id: string) =>
     request<{ ok: boolean }>(`/assets/${id}`, { method: 'DELETE' }),
   extractHeadshot: (assetId: string) =>

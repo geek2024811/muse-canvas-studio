@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Download, Film, Image as ImageIcon, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Download, Film, Image as ImageIcon, Link2, Loader2, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 
@@ -30,8 +30,26 @@ export function AssetsPage() {
   const [filter, setFilter] = useState<'all' | 'image' | 'video' | 'export'>('all');
   const [showIntermediate, setShowIntermediate] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [linkText, setLinkText] = useState('');
+  const [importingLink, setImportingLink] = useState(false);
   const [pageDragOver, setPageDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const handleImportLink = async () => {
+    const raw = linkText.trim();
+    if (!raw) return;
+    setImportingLink(true);
+    try {
+      const item = await api.importAssetFromUrl(raw, currentProjectId || undefined);
+      setLinkText('');
+      await refreshAssets();
+      pushToast(`已提取素材「${item.title || item.filename}」到素材库`, 'success');
+    } catch (err: any) {
+      pushToast(`链接提取失败：${err?.message}`, 'error');
+    } finally {
+      setImportingLink(false);
+    }
+  };
 
   const intermediateCount = assets.filter((a) => isIntermediateAsset(a.filename)).length;
   const filtered = assets.filter((a) => {
@@ -157,6 +175,28 @@ export function AssetsPage() {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-xs">
+          <Link2 className="h-4 w-4 shrink-0 text-blue-600" />
+          <input
+            value={linkText}
+            onChange={(e) => setLinkText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleImportLink();
+            }}
+            placeholder="粘贴整段抖音分享口令（如 https://v.douyin.com/...）或视频直链，一键提取无水印 MP4 入库"
+            className="min-w-[240px] flex-1 bg-transparent text-[13.5px] text-slate-800 outline-none placeholder:text-slate-400"
+          />
+          <button
+            type="button"
+            disabled={importingLink || !linkText.trim()}
+            onClick={handleImportLink}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-[13px] font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+          >
+            {importingLink ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {importingLink ? '提取中...' : '提取无水印视频'}
+          </button>
+        </div>
+
         {intermediateCount > 0 && (
           <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-[13px] text-slate-600">
             <span>
@@ -206,14 +246,15 @@ export function AssetsPage() {
                     {formatBytes(item.size_bytes)}
                   </div>
                   <div className="mt-3 flex items-center justify-between gap-1.5">
-                    {item.kind === 'image' && (
+                    {(item.kind === 'image' || item.kind === 'video') && (
                       <button
                         type="button"
                         onClick={() => {
                           const nid = addNode('asset');
                           updateNodeData(nid, {
-                            title: item.filename.slice(0, 18),
-                            previewUrl: item.url,
+                            title: item.filename.replace(/^up_(?:dy_)?[0-9a-f]+_/i, '').replace(/\.[^.]+$/, '').slice(0, 18) || '本地素材',
+                            previewUrl: item.kind === 'image' ? item.url : item.thumbnail_url || undefined,
+                            outputVideoUrl: item.kind === 'video' ? item.url : undefined,
                             assetId: item.id,
                             status: 'completed',
                           });

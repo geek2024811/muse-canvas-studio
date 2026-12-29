@@ -4,6 +4,7 @@ import {
   Crop,
   Download,
   ExternalLink,
+  Link2,
   Loader2,
   Play,
   Sparkles,
@@ -39,6 +40,8 @@ export function NodeInspector() {
   const [matchingPrompt, setMatchingPrompt] = useState(false);
   const [croppingFace, setCroppingFace] = useState(false);
   const [enhancingPortrait, setEnhancingPortrait] = useState(false);
+  const [shareLinkInput, setShareLinkInput] = useState('');
+  const [importingLink, setImportingLink] = useState(false);
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -69,6 +72,37 @@ export function NodeInspector() {
       pushToast(`上传失败：${err?.message}`, 'error');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleImportLink = async () => {
+    const raw = shareLinkInput.trim();
+    if (!raw) return;
+    setImportingLink(true);
+    try {
+      const imported = await api.importAssetFromUrl(raw, currentProjectId || undefined, node.id);
+      const durLabel = imported.duration_ms ? ` · ${(imported.duration_ms / 1000).toFixed(1)}s` : '';
+      const arLabel = imported.aspect_ratio ? ` · ${imported.aspect_ratio}` : '';
+      updateNodeData(node.id, {
+        previewUrl: imported.kind === 'image' ? imported.url : imported.thumbnail_url || undefined,
+        outputVideoUrl: imported.kind === 'video' ? imported.url : undefined,
+        audioUrl: imported.kind === 'audio' ? imported.url : undefined,
+        assetId: imported.id,
+        detectedAspectRatio: imported.aspect_ratio || undefined,
+        totalDurationMs: imported.duration_ms || undefined,
+        status: 'completed',
+        statusMessage: `已提取${imported.platform === 'douyin' ? '抖音无水印' : '链接'}素材：${imported.title || imported.filename}${arLabel}${durLabel}`,
+      });
+      setShareLinkInput('');
+      await refreshAssets();
+      pushToast(
+        `已成功提取「${imported.title || imported.filename}」${arLabel}${durLabel}`,
+        'success',
+      );
+    } catch (err: any) {
+      pushToast(`链接提取失败：${err?.message}`, 'error');
+    } finally {
+      setImportingLink(false);
     }
   };
 
@@ -192,6 +226,36 @@ export function NodeInspector() {
                     : '点击选择 或 直接拖入图片 / 视频 / 音频'}
               </span>
             </button>
+
+            {/* Douyin share text / Direct URL extractor */}
+            <div className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
+              <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-700">
+                <Link2 className="h-3.5 w-3.5 text-blue-600" /> 或直接粘贴抖音分享口令 / 视频链接
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  value={shareLinkInput}
+                  onChange={(e) => setShareLinkInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleImportLink();
+                  }}
+                  placeholder="粘贴整段抖音分享文字或 https://v.douyin.com/..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px] text-slate-800 outline-none focus:border-blue-400"
+                />
+                <button
+                  type="button"
+                  disabled={importingLink || !shareLinkInput.trim()}
+                  onClick={handleImportLink}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {importingLink ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  {importingLink ? '提取中' : '提取'}
+                </button>
+              </div>
+              <p className="text-[11.5px] text-slate-400">
+                自动去除抖音分享文案中的杂字并拉取无水印 MP4（免手机录屏、无状态栏）
+              </p>
+            </div>
             {data.outputVideoUrl ? (
               <video
                 src={data.outputVideoUrl}

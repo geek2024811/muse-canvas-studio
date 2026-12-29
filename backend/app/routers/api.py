@@ -17,6 +17,7 @@ from ..config import ASSETS_DIR, ensure_dirs, find_ffmpeg
 from ..db import database as db
 from ..engine.dag_runner import ORCHESTRATOR
 from ..engine.prompt_matcher import generate_auto_remake_prompt
+from ..media.link_importer import LinkImportError, import_media_from_url
 from ..media.processor import (
     extract_portrait_headshot,
     extract_video_thumbnail,
@@ -478,6 +479,45 @@ async def upload_asset(
         thumbnail_path=thumb_name,
     )
     created.update(meta)
+    return created
+
+
+class ImportUrlReq(BaseModel):
+    url_text: str
+    project_id: str | None = None
+    source_node_id: str | None = None
+
+
+@router.post("/assets/import-url")
+async def import_asset_from_url(req: ImportUrlReq):
+    try:
+        imported = await import_media_from_url(req.url_text)
+    except LinkImportError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"链接解析异常：{str(exc)[:180]}") from exc
+
+    out_path: Path = imported["file_path"]
+    kind: str = imported["kind"]
+    thumb_name: str | None = None
+    if kind == "video":
+        thumb = await asyncio.to_thread(extract_video_thumbnail, out_path)
+        if thumb:
+            thumb_name = thumb[0]
+    meta = await asyncio.to_thread(probe_media_metadata, out_path, kind)
+    created = await db.create_asset(
+        kind=kind,
+        filename=imported["filename"],
+        file_path=str(out_path),
+        size_bytes=imported["size_bytes"],
+        project_id=req.project_id,
+        source_node_id=req.source_node_id,
+        thumbnail_path=thumb_name,
+    )
+    created.update(meta)
+    created["title"] = imported.get("title") or ""
+    created["author"] = imported.get("author") or ""
+    created["platform"] = imported.get("platform") or ""
     return created
 
 
