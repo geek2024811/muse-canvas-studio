@@ -227,35 +227,40 @@ export function NodeInspector() {
               </span>
             </button>
 
-            {/* Douyin share text / Direct URL extractor */}
-            <div className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
-              <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-700">
-                <Link2 className="h-3.5 w-3.5 text-blue-600" /> 或直接粘贴抖音分享口令 / 视频链接
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  value={shareLinkInput}
-                  onChange={(e) => setShareLinkInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleImportLink();
-                  }}
-                  placeholder="粘贴整段抖音分享文字或 https://v.douyin.com/..."
-                  className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px] text-slate-800 outline-none focus:border-blue-400"
-                />
-                <button
-                  type="button"
-                  disabled={importingLink || !shareLinkInput.trim()}
-                  onClick={handleImportLink}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
-                >
-                  {importingLink ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                  {importingLink ? '提取中' : '提取'}
-                </button>
+            {/* Douyin share text / Direct URL extractor (only shown for video / generic empty asset nodes, not portrait image nodes) */}
+            {!(
+              (data.previewUrl && !data.outputVideoUrl) ||
+              (!data.outputVideoUrl && /(?:定妆|锚点图|主角图|人像|参考图(?!\s*\/\s*素材))/.test(data.title || ''))
+            ) && (
+              <div className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3">
+                <label className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-700">
+                  <Link2 className="h-3.5 w-3.5 text-blue-600" /> 或直接粘贴抖音分享口令 / 视频链接
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={shareLinkInput}
+                    onChange={(e) => setShareLinkInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleImportLink();
+                    }}
+                    placeholder="粘贴整段抖音分享文字或 https://v.douyin.com/..."
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[12.5px] text-slate-800 outline-none focus:border-blue-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={importingLink || !shareLinkInput.trim()}
+                    onClick={handleImportLink}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[12.5px] font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {importingLink ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    {importingLink ? '提取中' : '提取'}
+                  </button>
+                </div>
+                <p className="text-[11.5px] text-slate-400">
+                  自动去除抖音分享文案中的杂字并拉取无水印 MP4（免手机录屏、无状态栏）
+                </p>
               </div>
-              <p className="text-[11.5px] text-slate-400">
-                自动去除抖音分享文案中的杂字并拉取无水印 MP4（免手机录屏、无状态栏）
-              </p>
-            </div>
+            )}
             {data.outputVideoUrl ? (
               <video
                 src={data.outputVideoUrl}
