@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -41,7 +41,14 @@ export function PoolPage() {
   const [baseUrl, setBaseUrl] = useState(poolConfig?.muse2api_base_url || 'http://127.0.0.1:18610');
   const [apiKey, setApiKey] = useState('');
   const [concurrency, setConcurrency] = useState(poolConfig?.muse2api_concurrency || 3);
-  const [mockCount, setMockCount] = useState(poolConfig?.mock_account_count || 3);
+  const [mockCount, setMockCount] = useState(poolConfig?.mock_account_count || 1);
+
+  useEffect(() => {
+    if (!poolConfig) return;
+    setBaseUrl(poolConfig.muse2api_base_url || 'http://127.0.0.1:18610');
+    setConcurrency(poolConfig.muse2api_concurrency || 3);
+    setMockCount(poolConfig.mock_account_count || 1);
+  }, [poolConfig?.muse2api_base_url, poolConfig?.muse2api_concurrency, poolConfig?.mock_account_count]);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);

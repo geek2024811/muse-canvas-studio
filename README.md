@@ -15,7 +15,8 @@
 项目根目录已内置一键控制脚本（会自动联动管理本机的 `muse2api` 18610 端口 与 `MuseCanvas Studio` 18700 端口）：
 
 - **一键启用**：双击 **`start-studio.bat`**（自动在后台无黑窗启动 `muse2api` + 画布服务，并自动打开 `http://127.0.0.1:18700`）
-- **一键关闭**：双击 **`stop-studio.bat`**（彻底停止画布服务、`muse2api` 以及它拉起的无头浏览器进程，不会误关你自己的 Chrome/Edge 窗口）
+- **生成桌面图标**：双击 **`create-desktop-shortcut.bat`**（自动在桌面生成带自定义图标的 **`MuseCanvas Studio`** 快捷方式，双击无黑窗直接打开工作台）
+- **一键关闭**：在网页左下角点 **「关闭服务」**，或双击 **`stop-studio.bat`**（彻底停止画布服务、`muse2api` 及无头浏览器，不会误关你自己的 Chrome/Edge 窗口）
 - **查看状态**：双击 **`status-studio.bat`**
 
 也可在 PowerShell 中命令行控制：

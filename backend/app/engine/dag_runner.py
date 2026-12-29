@@ -546,6 +546,22 @@ class WorkflowOrchestrator:
                     else:
                         async with image_queue_sem:
                             ref_urls = [file_to_data_url(p) for p in upstream["image_paths"][:4]]
+
+                            async def on_img_poll(tinfo: dict[str, Any]) -> None:
+                                prog = int(tinfo.get("progress") or 20)
+                                acc_i = tinfo.get("account")
+                                acc_n = tinfo.get("account_label") or account_labels.get(acc_i or "", acc_i)
+                                await self._emit_node(
+                                    ctx,
+                                    node,
+                                    "running",
+                                    progress=max(15, min(95, prog)),
+                                    account_id=acc_i,
+                                    account_label=acc_n,
+                                    status_message=f"候选图 {idx}/{n_cand} 生成中 ({prog}%)...",
+                                    upstream_task_id=tinfo.get("id"),
+                                )
+
                             fname, fpath, fsize, acc_id = await muse_client.generate_image_async(
                                 prompt=full_prompt,
                                 aspect_ratio=aspect,
@@ -553,6 +569,7 @@ class WorkflowOrchestrator:
                                 model=data.get("model") or "muse-image-2.0",
                                 account_id=data.get("accountId"),
                                 cancel_event=ctx.cancel_event,
+                                on_poll=on_img_poll,
                             )
                             asset = await db.create_asset(
                                 "image", fname, str(fpath), fsize, ctx.project_id, nid
@@ -927,8 +944,14 @@ body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc
                             zip_entries.append((f"images/locked_{p.name}", p))
 
                 if upstream["video_paths"] and stitch_mode == "concat_normalize":
+                    # Infer target aspect ratio from upstream video nodes instead of hardcoding 9:16
+                    export_ratio = data.get("aspectRatio") or "9:16"
+                    for p_node in ctx.graph.get("nodes") or []:
+                        if p_node["id"] in parent_ids and (p_node.get("data") or {}).get("aspectRatio"):
+                            export_ratio = p_node["data"]["aspectRatio"]
+                            break
                     stitched_name, stitched_path, stitched_size = await stitch_videos_ffmpeg(
-                        upstream["video_paths"], aspect_ratio="9:16"
+                        upstream["video_paths"], aspect_ratio=export_ratio
                     )
                     stitched_asset = await db.create_asset(
                         "export", stitched_name, str(stitched_path), stitched_size, ctx.project_id, nid

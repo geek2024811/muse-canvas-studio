@@ -228,10 +228,13 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
       {data.kind === 'video' && (
         <div className="space-y-2">
           {data.outputVideoUrl && isCompleted ? (
-            <div className="relative overflow-hidden rounded-xl border border-slate-100 bg-slate-950">
+            <div
+              className="nodrag nopan relative overflow-hidden rounded-xl border border-slate-100 bg-slate-950"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
               <video
                 src={data.outputVideoUrl}
-                className="h-[124px] w-full object-cover"
+                className="nodrag nopan h-[124px] w-full object-cover"
                 muted
                 playsInline
                 controls
@@ -297,10 +300,13 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
         <div className="space-y-2.5">
           {data.exportVideoUrl && isCompleted ? (
             <div className="space-y-2">
-              <div className="overflow-hidden rounded-xl border border-emerald-200 bg-slate-950">
+              <div
+                className="nodrag nopan overflow-hidden rounded-xl border border-emerald-200 bg-slate-950"
+                onMouseDown={(e) => e.stopPropagation()}
+              >
                 <video
                   src={data.exportVideoUrl}
-                  className="h-[116px] w-full object-cover"
+                  className="nodrag nopan h-[116px] w-full object-cover"
                   controls
                   playsInline
                 />

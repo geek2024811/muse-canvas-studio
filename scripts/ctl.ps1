@@ -140,6 +140,29 @@ function Start-All {
         } catch {}
         Start-Sleep -Milliseconds 400
     }
+
+    # 5. Auto-link local muse2api key on first run if canvas pool key is empty
+    $museEnv = Join-Path $Muse2ApiRoot '.env'
+    if ($ready -and (Test-Path $museEnv)) {
+        try {
+            $pool = Invoke-RestMethod -Uri "http://127.0.0.1:$CanvasPort/api/pool/config" -TimeoutSec 3
+            if (-not $pool.muse2api_api_key_set) {
+                $kLine = Get-Content $museEnv | Where-Object { $_ -match '^MUSE2API_KEY=' } | Select-Object -First 1
+                if ($kLine) {
+                    $kVal = ($kLine -replace '^MUSE2API_KEY=', '').Trim()
+                    if ($kVal) {
+                        $syncBody = @{
+                            muse2api_base_url = "http://127.0.0.1:$MusePort"
+                            muse2api_api_key = $kVal
+                        } | ConvertTo-Json
+                        Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:$CanvasPort/api/pool/config" -ContentType 'application/json' -Body $syncBody -TimeoutSec 5 | Out-Null
+                        Write-Host "[MuseCanvas] Auto-linked local muse2api API key." -ForegroundColor Green
+                    }
+                }
+            }
+        } catch {}
+    }
+
     Show-Status
     if ($ready -and (-not $NoBrowser)) {
         Start-Process "http://127.0.0.1:$CanvasPort"

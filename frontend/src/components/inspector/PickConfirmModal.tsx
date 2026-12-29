@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Sparkles, X } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 
@@ -12,9 +12,17 @@ export function PickConfirmModal() {
   const candidates = node?.data.candidates || [];
   const [chosenId, setChosenId] = useState<string>('');
 
+  useEffect(() => {
+    setChosenId('');
+  }, [pickModalNodeId, candidates.length]);
+
   if (!pickModalNodeId || !node || candidates.length === 0) return null;
 
-  const activeId = chosenId || node.data.selectedCandidateId || candidates[0].id;
+  const validChosen = candidates.some((c) => c.id === chosenId) ? chosenId : '';
+  const validStored = candidates.some((c) => c.id === node.data.selectedCandidateId)
+    ? node.data.selectedCandidateId || ''
+    : '';
+  const activeId = validChosen || validStored || candidates[0].id;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs">

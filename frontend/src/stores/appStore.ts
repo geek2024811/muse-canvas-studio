@@ -549,23 +549,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     await get().saveCurrentProject(false);
 
-    // Reset statuses visually for participating nodes
-    set((s) => ({
-      nodes: s.nodes.map((n) =>
-        n.data.kind === 'group'
-          ? n
-          : {
-              ...n,
-              data: {
-                ...n.data,
-                status: 'waiting_upstream',
-                progress: 0,
-                error: undefined,
-                queueReason: undefined,
+    // Only reset statuses visually when running full canvas; subgraph runs rely on SSE node_update
+    if (!targetNodeId) {
+      set((s) => ({
+        nodes: s.nodes.map((n) =>
+          n.data.kind === 'group'
+            ? n
+            : {
+                ...n,
+                data: {
+                  ...n.data,
+                  status: 'waiting_upstream',
+                  progress: 0,
+                  error: undefined,
+                  queueReason: undefined,
+                  ...(n.data.kind === 'video' ? { outputVideoUrl: undefined } : {}),
+                  ...(n.data.kind === 'export'
+                    ? { exportVideoUrl: undefined, exportZipUrl: undefined }
+                    : {}),
+                },
               },
-            },
-      ),
-    }));
+        ),
+      }));
+    }
 
     try {
       const run = await api.startRun(currentProjectId, {
