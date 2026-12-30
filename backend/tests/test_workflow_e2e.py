@@ -328,3 +328,36 @@ def test_viral_remake_split_and_audio_restore(monkeypatch, tmp_path):
         ex_out = final_state["nodes"]["ex1"]["output"]
         mp4_out = exports_dir / Path(ex_out["export_video_url"]).name
         assert mp4_out.is_file() and mp4_out.stat().st_size > 1000
+
+        # Verify smart resume (reuse_completed=True): simulate ed1 failed while ed2 already completed
+        saved_proj = client.get(f"/api/projects/{proj['id']}").json()
+        resume_graph = saved_proj["graph_json"]
+        ed2_orig_url = next(n["data"]["outputVideoUrl"] for n in resume_graph["nodes"] if n["id"] == "ed2")
+        for n in resume_graph["nodes"]:
+            if n["id"] == "ed1":
+                n["data"]["status"] = "failed"
+                n["data"].pop("outputVideoUrl", None)
+
+        run2 = client.post(
+            f"/api/projects/{proj['id']}/runs",
+            json={"mode": "mock", "reuse_completed": True, "graph_json": resume_graph},
+        ).json()
+        final2 = None
+        for _ in range(100):
+            st2 = client.get(f"/api/runs/{run2['id']}").json()
+            if st2["run"]["status"] in ("completed", "failed", "cancelled"):
+                final2 = st2
+                break
+            time.sleep(0.25)
+
+        assert final2 is not None and final2["run"]["status"] == "completed"
+        # ed2 must NOT have been regenerated; its output URL in saved project must stay identical
+        after_proj = client.get(f"/api/projects/{proj['id']}").json()
+        ed2_after_url = next(n["data"]["outputVideoUrl"] for n in after_proj["graph_json"]["nodes"] if n["id"] == "ed2")
+        ed1_after_url = next(n["data"]["outputVideoUrl"] for n in after_proj["graph_json"]["nodes"] if n["id"] == "ed1")
+        assert ed2_after_url == ed2_orig_url
+        assert ed1_after_url and ed1_after_url.endswith(".mp4")
+        # Export must have re-stitched cleanly with the new ed1 + reused ed2
+        ex2_out = final2["nodes"]["ex1"]["output"]
+        assert ex2_out["export_video_url"] != ex_out["export_video_url"]
+        assert (exports_dir / Path(ex2_out["export_video_url"]).name).is_file()

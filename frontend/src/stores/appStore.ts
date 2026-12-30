@@ -115,7 +115,7 @@ interface AppState {
 
   // Run control
   attachToRun: (run: WorkflowRunState) => void;
-  startWorkflowRun: (targetNodeId?: string | null) => Promise<void>;
+  startWorkflowRun: (targetNodeId?: string | null, reuseCompleted?: boolean) => Promise<void>;
   stopWorkflowRun: () => Promise<void>;
   approvePick: (nodeId: string, candidateId: string) => Promise<void>;
   switchRunMode: (mode: 'mock' | 'muse2api', mockAccountCount?: number) => Promise<void>;
@@ -824,7 +824,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ eventSource: es });
   },
 
-  startWorkflowRun: async (targetNodeId = null) => {
+  startWorkflowRun: async (targetNodeId = null, reuseCompleted = false) => {
     const { currentProjectId, nodes, edges, poolConfig, eventSource } = get();
     if (!currentProjectId) return;
     if (eventSource) {
@@ -833,8 +833,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     await get().saveCurrentProject(false);
 
-    // Only reset statuses visually when running full canvas; subgraph runs rely on SSE node_update
-    if (!targetNodeId) {
+    // Only reset statuses visually when running full canvas from scratch;
+    // in reuseCompleted mode keep already-completed cards green & intact!
+    if (!targetNodeId && !reuseCompleted) {
       set((s) => ({
         nodes: s.nodes.map((n) =>
           n.data.kind === 'group'
@@ -855,12 +856,30 @@ export const useAppStore = create<AppState>((set, get) => ({
               },
         ),
       }));
+    } else if (!targetNodeId && reuseCompleted) {
+      set((s) => ({
+        nodes: s.nodes.map((n) =>
+          n.data.kind === 'group' || (n.data.status === 'completed' && n.data.kind !== 'export')
+            ? n
+            : {
+                ...n,
+                data: {
+                  ...n.data,
+                  status: 'waiting_upstream',
+                  progress: 0,
+                  error: undefined,
+                  queueReason: undefined,
+                },
+              },
+        ),
+      }));
     }
 
     try {
       const run = await api.startRun(currentProjectId, {
         mode: poolConfig?.mode || 'mock',
         target_node_id: targetNodeId,
+        reuse_completed: reuseCompleted,
         graph_json: { nodes: stripRuntimeFromNodes(nodes), edges },
       });
       get().attachToRun(run);

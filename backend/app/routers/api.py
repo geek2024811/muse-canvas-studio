@@ -46,6 +46,7 @@ class ProjectUpdateReq(BaseModel):
 class StartRunReq(BaseModel):
     mode: str | None = None
     target_node_id: str | None = None
+    reuse_completed: bool = False
     graph_json: dict[str, Any] | None = None
 
 
@@ -229,6 +230,7 @@ async def start_run(project_id: str, req: StartRunReq):
         graph_json=graph,
         mode=req.mode,
         target_node_id=req.target_node_id,
+        reuse_completed=req.reuse_completed,
     )
 
 

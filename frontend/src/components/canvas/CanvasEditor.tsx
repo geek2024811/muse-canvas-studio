@@ -320,7 +320,8 @@ function CanvasInner() {
         <button
           type="button"
           disabled={Boolean(isRunningOrPaused)}
-          onClick={() => startWorkflowRun(null)}
+          onClick={() => startWorkflowRun(null, false)}
+          title="从头到尾重新运行全部节点（不跳过已完成节点）"
           className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-500 px-3.5 py-1.5 text-[13px] font-semibold text-white transition hover:bg-blue-400 disabled:opacity-50"
         >
           <Play className="h-3.5 w-3.5 shrink-0 fill-current" /> 运行全画布

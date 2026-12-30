@@ -66,6 +66,7 @@ export const api = {
     payload: {
       mode?: 'mock' | 'muse2api';
       target_node_id?: string | null;
+      reuse_completed?: boolean;
       graph_json?: CanvasProject['graph_json'];
     },
   ) =>

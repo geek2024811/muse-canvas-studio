@@ -131,8 +131,8 @@ export function NodeInspector() {
           {data.kind !== 'group' && (
             <button
               type="button"
-              onClick={() => startWorkflowRun(node.id)}
-              title="运行至当前节点"
+              onClick={() => startWorkflowRun(node.id, true)}
+              title="仅重跑当前节点（自动复用已完成的上游素材与镜头，不重跑已成功节点）"
               className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-[12.5px] font-semibold text-blue-600 hover:bg-blue-100"
             >
               <Play className="h-3.5 w-3.5 fill-current" /> 运行此路

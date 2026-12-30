@@ -54,11 +54,21 @@ class MockAccountPool:
 
 
 class RunContext:
-    def __init__(self, run_id: str, project_id: str, mode: str, graph: dict[str, Any]):
+    def __init__(
+        self,
+        run_id: str,
+        project_id: str,
+        mode: str,
+        graph: dict[str, Any],
+        reuse_completed: bool = False,
+        target_node_id: str | None = None,
+    ):
         self.run_id = run_id
         self.project_id = project_id
         self.mode = mode
         self.graph = graph
+        self.reuse_completed = reuse_completed
+        self.target_node_id = target_node_id
         self.cancel_event = asyncio.Event()
         self.subscribers: list[asyncio.Queue[dict[str, Any]]] = []
         self.approval_events: dict[str, asyncio.Event] = {}
@@ -66,6 +76,7 @@ class RunContext:
         self.node_outputs: dict[str, dict[str, Any]] = {}
         self.completed_ids: set[str] = set()
         self.failed_ids: set[str] = set()
+        self.fresh_media_ids: set[str] = set()
         self.auto_prompt_cache: dict[str, str] = {}
         self.auto_prompt_lock = asyncio.Lock()
         self.task: asyncio.Task[None] | None = None
@@ -94,6 +105,7 @@ class WorkflowOrchestrator:
         graph_json: dict[str, Any],
         mode: str | None = None,
         target_node_id: str | None = None,
+        reuse_completed: bool = False,
     ) -> dict[str, Any]:
         pool_cfg = await db.get_pool_settings()
         effective_mode = mode or pool_cfg.get("mode", "mock")
@@ -106,7 +118,14 @@ class WorkflowOrchestrator:
         exec_edges = [e for e in all_edges if e["source"] in selected_ids and e["target"] in selected_ids]
 
         run_row = await db.create_run(project_id, effective_mode, len(exec_nodes))
-        ctx = RunContext(run_row["id"], project_id, effective_mode, {"nodes": exec_nodes, "edges": exec_edges})
+        ctx = RunContext(
+            run_row["id"],
+            project_id,
+            effective_mode,
+            {"nodes": exec_nodes, "edges": exec_edges},
+            reuse_completed=reuse_completed,
+            target_node_id=target_node_id,
+        )
         self.active_runs[run_row["id"]] = ctx
 
         ctx.task = asyncio.create_task(self._execute_dag(ctx, pool_cfg))
@@ -250,9 +269,17 @@ class WorkflowOrchestrator:
                 parents[tgt].append(src)
                 in_degree[tgt] += 1
 
-        # Initialize all nodes as waiting_upstream
+        # Initialize nodes as waiting_upstream (preserve already-completed cards visually in reuse_completed mode)
         for n in nodes:
-            await self._emit_node(ctx, n, "waiting_upstream", progress=0)
+            nd = n.get("data") or {}
+            keep_visual = (
+                ctx.reuse_completed
+                and n["id"] != ctx.target_node_id
+                and nd.get("status") == "completed"
+                and nd.get("kind") != "export"
+            )
+            if not keep_visual:
+                await self._emit_node(ctx, n, "waiting_upstream", progress=0)
 
         mock_pool = MockAccountPool(int(pool_cfg.get("mock_account_count") or 1))
         muse_client = Muse2ApiClient(
@@ -430,6 +457,140 @@ class WorkflowOrchestrator:
             "detected_aspect_ratio": detected_aspect,
         }
 
+    def _try_hydrate_reusable_output(
+        self,
+        ctx: RunContext,
+        node: dict[str, Any],
+        upstream: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """If reuse_completed is enabled and this node already completed with intact local files, hydrate its output to skip re-running."""
+        nid = node["id"]
+        data = node.get("data") or {}
+        kind = data.get("kind", "text")
+        if not ctx.reuse_completed or nid == ctx.target_node_id:
+            return None
+        if data.get("status") != "completed":
+            return None
+        # Always run lightweight local text/asset nodes fresh so latest edits & uploads are reflected
+        if kind in ("text", "asset"):
+            return None
+
+        if kind == "split":
+            shots = data.get("shots") or []
+            if not shots:
+                return None
+            # If user swapped in a different source video, do NOT reuse old split segments
+            up_vid_url = upstream["video_urls"][0] if upstream["video_urls"] else None
+            saved_src = data.get("sourceVideoUrl")
+            if saved_src and up_vid_url and saved_src != up_vid_url:
+                return None
+            hydrated_shots: list[dict[str, Any]] = []
+            for sh in shots:
+                vp = resolve_local_media_path(sh.get("video_url"))
+                if not vp:
+                    return None
+                kfp = resolve_local_media_path(sh.get("keyframe_url"))
+                hydrated_shots.append(
+                    {
+                        **sh,
+                        "video_path": str(vp),
+                        "keyframe_path": str(kfp) if kfp else None,
+                    }
+                )
+            ea_url = data.get("extractedAudioUrl")
+            ea_path = resolve_local_media_path(ea_url) if ea_url else None
+            if ea_url and not ea_path:
+                return None
+            return {
+                "shots": hydrated_shots,
+                "preview_url": data.get("previewUrl"),
+                "extracted_audio_url": ea_url,
+                "extracted_audio_path": str(ea_path) if ea_path else None,
+                "detected_aspect_ratio": data.get("detectedAspectRatio") or "9:16",
+                "total_duration_ms": data.get("totalDurationMs"),
+                "video_path": hydrated_shots[0]["video_path"],
+                "video_url": hydrated_shots[0]["video_url"],
+                "source_duration_ms": hydrated_shots[0].get("duration_ms"),
+                "source_video_url": up_vid_url,
+            }
+
+        if kind == "write":
+            if data.get("outputText"):
+                return {"text": data["outputText"]}
+            return None
+
+        if kind == "image":
+            img_p = resolve_local_media_path(data.get("previewUrl"))
+            if not img_p:
+                return None
+            cands = data.get("candidates") or []
+            cand_paths = {}
+            for c in cands:
+                cp = resolve_local_media_path(c.get("url"))
+                if cp and c.get("id"):
+                    cand_paths[c["id"]] = str(cp)
+            return {
+                "text": data.get("prompt") or "",
+                "preview_url": data.get("previewUrl"),
+                "image_path": str(img_p),
+                "candidates": cands,
+                "candidate_paths": cand_paths,
+                "detected_aspect_ratio": data.get("detectedAspectRatio")
+                or (data.get("aspectRatio") if data.get("aspectRatio") != "auto" else None),
+            }
+
+        if kind == "pick":
+            img_p = resolve_local_media_path(data.get("previewUrl"))
+            if not img_p:
+                return None
+            return {
+                "text": upstream["text"],
+                "preview_url": data.get("previewUrl"),
+                "selected_candidate_id": data.get("selectedCandidateId"),
+                "selected_image_path": str(img_p),
+                "candidates": data.get("candidates") or [],
+                "detected_aspect_ratio": data.get("detectedAspectRatio") or upstream.get("detected_aspect_ratio"),
+            }
+
+        if kind == "video":
+            vid_p = resolve_local_media_path(data.get("outputVideoUrl"))
+            if not vid_p:
+                return None
+            seg_idx = int(data.get("segmentIndex") or 0)
+            src_dur_ms = data.get("sourceDurationMs")
+            if not src_dur_ms and upstream["shots"]:
+                chosen = next((s for s in upstream["shots"] if s["index"] == (seg_idx or 1)), upstream["shots"][0])
+                src_dur_ms = chosen.get("duration_ms")
+            det_ar = data.get("detectedAspectRatio")
+            if not det_ar and data.get("aspectRatio") and data.get("aspectRatio") != "auto":
+                det_ar = data.get("aspectRatio")
+            return {
+                "video_url": data.get("outputVideoUrl"),
+                "video_path": str(vid_p),
+                "text": data.get("prompt") or "",
+                "source_duration_ms": src_dur_ms,
+                "detected_aspect_ratio": det_ar or upstream.get("detected_aspect_ratio"),
+            }
+
+        if kind == "space":
+            if data.get("spaceHtml"):
+                return {"space_html": data["spaceHtml"], "text": upstream["text"]}
+            return None
+
+        if kind == "export":
+            # Only skip export if no upstream media nodes were freshly regenerated AND the exported file still exists
+            if ctx.fresh_media_ids:
+                return None
+            exp_p = resolve_local_media_path(data.get("exportVideoUrl"))
+            if not exp_p:
+                return None
+            return {
+                "export_video_url": data.get("exportVideoUrl"),
+                "export_zip_url": data.get("exportZipUrl"),
+            }
+
+        return None
+
     async def _run_single_node(
         self,
         ctx: RunContext,
@@ -449,6 +610,31 @@ class WorkflowOrchestrator:
         kind = data.get("kind", "text")
         title = data.get("title") or nid
         upstream = self._collect_upstream(ctx, parent_ids)
+
+        # Smart resume: reuse already-completed node outputs whose local files are intact
+        reused_out = self._try_hydrate_reusable_output(ctx, node, upstream)
+        if reused_out is not None:
+            ctx.node_outputs[nid] = reused_out
+            ctx.completed_ids.add(nid)
+            await self._emit_node(
+                ctx,
+                node,
+                "completed",
+                progress=100,
+                account_label=data.get("accountLabel"),
+                status_message=data.get("statusMessage") or "已复用上次完成结果",
+            )
+            await self._emit_run(
+                ctx,
+                completed_nodes=len(ctx.completed_ids),
+                active_node_id=nid,
+                active_node_title=title,
+                active_message=f"已跳过并复用已完成节点：{title}",
+            )
+            return nid
+
+        if kind not in ("text", "asset", "export"):
+            ctx.fresh_media_ids.add(nid)
 
         try:
             if ctx.cancel_event.is_set():
@@ -620,6 +806,7 @@ class WorkflowOrchestrator:
                         "extracted_audio_url": extracted_audio_url,
                         "detected_aspect_ratio": split_res["aspect_ratio"],
                         "total_duration_ms": split_res["total_duration_ms"],
+                        "source_video_url": upstream["video_urls"][0] if upstream["video_urls"] else None,
                     },
                 )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))

@@ -138,15 +138,16 @@ export function TopBar() {
         </div>
       </div>
 
-      {/* Right: Run + Undo/Redo + Layout + Zoom */}
+      {/* Right: Resume unfinished + Undo/Redo + Layout + Zoom */}
       <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
         <button
           type="button"
           disabled={isRunning}
-          onClick={() => startWorkflowRun(null)}
+          onClick={() => startWorkflowRun(null, true)}
+          title="智能补跑：跳过已完成且文件完好的节点，只补跑失败/未跑镜头并直接复用已成功镜头拼接导出"
           className="mr-1 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-blue-600 px-3.5 py-1.5 text-[13.5px] font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
         >
-          <Play className="h-3.5 w-3.5 shrink-0 fill-current" /> 运行画布
+          <Play className="h-3.5 w-3.5 shrink-0 fill-current" /> 补跑未完成
         </button>
 
         <button

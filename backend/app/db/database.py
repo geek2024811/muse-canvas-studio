@@ -391,6 +391,8 @@ async def sync_node_runtime_to_project(
                     data["totalDurationMs"] = output["total_duration_ms"]
                 if output.get("source_duration_ms"):
                     data["sourceDurationMs"] = output["source_duration_ms"]
+                if output.get("source_video_url"):
+                    data["sourceVideoUrl"] = output["source_video_url"]
                 if output.get("resolved_duration"):
                     data["duration"] = output["resolved_duration"]
                 if output.get("resolved_prompt"):
