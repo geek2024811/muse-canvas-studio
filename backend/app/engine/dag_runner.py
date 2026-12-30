@@ -1523,16 +1523,33 @@ class WorkflowOrchestrator:
                     )
 
                     last_vid_sig = ""
+                    last_log_ts = 0.0
+                    poll_start_ts = asyncio.get_running_loop().time()
 
                     async def on_video_poll(tinfo: dict[str, Any]) -> None:
-                        nonlocal last_vid_sig
+                        nonlocal last_vid_sig, last_log_ts
                         st = tinfo.get("status")
                         acc_id = tinfo.get("account")
                         acc_name = tinfo.get("account_label") or account_labels.get(acc_id or "", acc_id)
                         msg = tinfo.get("status_message")
                         q_reason = tinfo.get("queue_reason")
                         prog = int(tinfo.get("progress") or 15)
-                        sig = f"{st}|{prog}|{acc_id}|{msg}|{q_reason}"
+                        attempt = int(tinfo.get("attempt") or 1)
+                        now_mono = asyncio.get_running_loop().time()
+                        elapsed = int(now_mono - poll_start_ts)
+                        sig = f"{st}|{prog}|{acc_id}|{attempt}|{msg}|{q_reason}"
+                        if sig != last_vid_sig or (now_mono - last_log_ts) >= 30.0:
+                            last_log_ts = now_mono
+                            app_log.info(
+                                "[Muse视频] %s | 账号:%s | 状态:%s %d%% | 第%d次尝试 | 已耗时 %ds%s",
+                                title,
+                                acc_name or "分配中",
+                                st or "processing",
+                                prog,
+                                attempt,
+                                elapsed,
+                                f" | {q_reason or msg}" if (q_reason or msg) else "",
+                            )
                         if sig == last_vid_sig:
                             return
                         last_vid_sig = sig

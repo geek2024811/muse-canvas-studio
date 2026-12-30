@@ -269,13 +269,15 @@ export const api = {
   listTasks: (limit = 100) => request<{ tasks: TaskRecord[] }>(`/tasks?limit=${limit}`),
 
   // System control & logs
-  getSystemLogs: (limit = 200, level = 'ALL') =>
+  getSystemLogs: (limit = 200, level = 'ALL', includeNoisy = false) =>
     request<{
       version: string;
       commit: string;
       log_file: string;
       logs: Array<{ ts: string; iso: string; level: string; logger: string; message: string }>;
-    }>(`/system/logs?limit=${limit}&level=${encodeURIComponent(level)}`),
+    }>(
+      `/system/logs?limit=${limit}&level=${encodeURIComponent(level)}&include_noisy=${includeNoisy ? 'true' : 'false'}`,
+    ),
   clearSystemLogs: () => request<{ ok: boolean }>('/system/logs/clear', { method: 'POST' }),
   shutdownSystem: (stopMuse2api = true) =>
     request<{ ok: boolean; stop_muse2api: boolean }>('/system/shutdown', {

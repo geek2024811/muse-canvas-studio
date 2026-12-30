@@ -988,12 +988,12 @@ def _stop_windows_port_and_cdp(stop_muse2api: bool) -> None:
 
 
 @router.get("/system/logs")
-async def get_system_logs(limit: int = 200, level: str = "ALL"):
+async def get_system_logs(limit: int = 200, level: str = "ALL", include_noisy: bool = False):
     return {
         "version": APP_VERSION,
         "commit": get_git_commit(),
         "log_file": str(LOGS_DIR / "studio.log"),
-        "logs": get_recent_logs(limit=limit, level=level),
+        "logs": get_recent_logs(limit=limit, level=level, include_noisy=include_noisy),
     }
 
 

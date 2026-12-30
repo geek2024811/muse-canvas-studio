@@ -14,16 +14,41 @@ _BUFFER: deque[dict[str, Any]] = deque(maxlen=600)
 _INITIALIZED = False
 
 
+_NOISY_ACCESS_SUBSTRINGS = (
+    '"GET /media/',
+    '"GET /assets/',
+    '"GET /favicon.ico',
+    '"GET /api/system/logs',
+    '"GET /api/tasks',
+    '"GET /api/health',
+    '"GET /api/assets',
+    '"GET /api/pool/config',
+    '"GET /api/projects',
+    '/active-run HTTP/',
+    '"GET / HTTP/',
+)
+
+
+def _is_noisy_access(logger_name: str, level: str, msg: str) -> bool:
+    if logger_name != "uvicorn.access" or level != "INFO":
+        return False
+    if not (msg.endswith(" 200") or msg.endswith(" 304") or msg.endswith(" 206") or " 200 OK" in msg or " 304 " in msg or " 206 " in msg):
+        return False
+    return any(sub in msg for sub in _NOISY_ACCESS_SUBSTRINGS)
+
+
 class RingBufferHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = self.format(record)
+            noisy = _is_noisy_access(record.name, record.levelname, msg)
             entry = {
                 "ts": datetime.fromtimestamp(record.created).strftime("%H:%M:%S"),
                 "iso": datetime.fromtimestamp(record.created).isoformat(timespec="seconds"),
                 "level": record.levelname,
                 "logger": record.name,
                 "message": msg[:1200],
+                "noisy": noisy,
             }
             with _LOCK:
                 _BUFFER.append(entry)
@@ -65,10 +90,14 @@ def setup_logging() -> logging.Logger:
     return app_logger
 
 
-def get_recent_logs(limit: int = 200, level: str = "ALL") -> list[dict[str, Any]]:
+def get_recent_logs(
+    limit: int = 200, level: str = "ALL", include_noisy: bool = False
+) -> list[dict[str, Any]]:
     lvl = (level or "ALL").upper()
     with _LOCK:
         items = list(_BUFFER)
+    if not include_noisy:
+        items = [x for x in items if not x.get("noisy")]
     if lvl != "ALL":
         items = [x for x in items if x["level"] == lvl]
     return items[-max(1, min(600, limit)) :]

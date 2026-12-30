@@ -33,6 +33,7 @@ export function TasksPage() {
 
   const [tab, setTab] = useState<'tasks' | 'logs'>('tasks');
   const [logLevel, setLogLevel] = useState<'ALL' | 'INFO' | 'WARNING' | 'ERROR'>('ALL');
+  const [includeNoisy, setIncludeNoisy] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logFile, setLogFile] = useState('');
@@ -43,7 +44,7 @@ export function TasksPage() {
   const fetchLogs = useCallback(async () => {
     setLoadingLogs(true);
     try {
-      const res = await api.getSystemLogs(250, logLevel);
+      const res = await api.getSystemLogs(250, logLevel, includeNoisy);
       setLogs(res.logs || []);
       setLogFile(res.log_file || '');
       if (res.version) setAppVersion(res.version);
@@ -53,7 +54,7 @@ export function TasksPage() {
     } finally {
       setLoadingLogs(false);
     }
-  }, [logLevel]);
+  }, [logLevel, includeNoisy]);
 
   useEffect(() => {
     if (tab !== 'logs') return;
@@ -238,6 +239,15 @@ export function TasksPage() {
                     className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>每 3 秒自动刷新</span>
+                </label>
+                <label className="ml-2 flex cursor-pointer items-center gap-1.5 text-slate-500">
+                  <input
+                    type="checkbox"
+                    checked={includeNoisy}
+                    onChange={(e) => setIncludeNoisy(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>显示静态/轮询访问日志</span>
                 </label>
               </div>
               <div className="flex items-center gap-1.5">
