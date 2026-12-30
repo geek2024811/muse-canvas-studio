@@ -135,6 +135,17 @@ function stripRuntimeFromNodes(nodes: Node<WorkflowNodeData>[]): Node<WorkflowNo
   }));
 }
 
+function sanitizeEdges(nodes: Node<WorkflowNodeData>[], edges: Edge[]): Edge[] {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  return edges.filter((e) => {
+    const src = nodeMap.get(e.source);
+    const tgt = nodeMap.get(e.target);
+    if (!src || !tgt || e.source === e.target) return false;
+    if (tgt.data.kind === 'asset' || tgt.data.kind === 'text') return false;
+    return true;
+  });
+}
+
 function nowShortStamp() {
   const d = new Date();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -561,8 +572,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   applyAutoLayout: () => {
     get().pushHistory();
-    const laidOut = autoLayoutGraph(get().nodes, get().edges);
-    set({ nodes: laidOut, saveState: 'unsaved', fitViewTs: Date.now() });
+    const cleanEdges = sanitizeEdges(get().nodes, get().edges);
+    const laidOut = autoLayoutGraph(get().nodes, cleanEdges);
+    set({ nodes: laidOut, edges: cleanEdges, saveState: 'unsaved', fitViewTs: Date.now() });
     scheduleAutoSave(get);
     get().pushToast('已自动整理画布排版并居中对齐', 'info');
   },

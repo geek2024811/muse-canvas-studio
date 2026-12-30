@@ -60,7 +60,16 @@ export function autoLayoutGraph(
   }
 
   for (const e of edges) {
-    if (nodeMap.has(e.source) && nodeMap.has(e.target) && e.source !== e.target) {
+    const srcNode = nodeMap.get(e.source);
+    const tgtNode = nodeMap.get(e.target);
+    // Ignore invalid ghost edges targeting pure source nodes (asset/text have no input handle)
+    if (
+      srcNode &&
+      tgtNode &&
+      e.source !== e.target &&
+      tgtNode.data.kind !== 'asset' &&
+      tgtNode.data.kind !== 'text'
+    ) {
       children.get(e.source)!.push(e.target);
       parents.get(e.target)!.push(e.source);
       inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1);
