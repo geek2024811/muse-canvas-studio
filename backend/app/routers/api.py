@@ -14,8 +14,9 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..config import ASSETS_DIR, ensure_dirs, find_ffmpeg
+from ..config import APP_VERSION, ASSETS_DIR, LOGS_DIR, ensure_dirs, find_ffmpeg, get_git_commit
 from ..db import database as db
+from ..logging_buffer import clear_log_buffer, get_recent_logs
 from ..engine.dag_runner import ORCHESTRATOR
 from ..engine.prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
 from ..media.link_importer import LinkImportError, import_media_from_url
@@ -98,7 +99,13 @@ class AddProviderReq(BaseModel):
 @router.get("/health")
 async def health():
     ffmpeg = find_ffmpeg()
-    return {"status": "ok", "ffmpeg_available": bool(ffmpeg), "ffmpeg_path": ffmpeg}
+    return {
+        "status": "ok",
+        "version": APP_VERSION,
+        "commit": get_git_commit(),
+        "ffmpeg_available": bool(ffmpeg),
+        "ffmpeg_path": ffmpeg,
+    }
 
 
 # ---------------- Projects ----------------
@@ -358,6 +365,8 @@ async def _build_pool_response() -> dict[str, Any]:
         "muse2api_error": muse_error,
         "ffmpeg_available": bool(ffmpeg),
         "ffmpeg_path": ffmpeg,
+        "app_version": APP_VERSION,
+        "app_commit": get_git_commit(),
         "accounts": accounts,
         "external_providers": providers,
     }
@@ -954,6 +963,22 @@ def _stop_windows_port_and_cdp(stop_muse2api: bool) -> None:
             )
         except Exception:
             pass
+
+
+@router.get("/system/logs")
+async def get_system_logs(limit: int = 200, level: str = "ALL"):
+    return {
+        "version": APP_VERSION,
+        "commit": get_git_commit(),
+        "log_file": str(LOGS_DIR / "studio.log"),
+        "logs": get_recent_logs(limit=limit, level=level),
+    }
+
+
+@router.post("/system/logs/clear")
+async def clear_system_logs():
+    clear_log_buffer()
+    return {"ok": True}
 
 
 @router.post("/system/shutdown")

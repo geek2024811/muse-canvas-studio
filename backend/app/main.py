@@ -7,19 +7,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import ASSETS_DIR, EXPORTS_DIR, FRONTEND_DIST_DIR, ensure_dirs
+from .config import APP_VERSION, ASSETS_DIR, EXPORTS_DIR, FRONTEND_DIST_DIR, ensure_dirs
 from .db.database import init_db
+from .logging_buffer import setup_logging
 from .routers.api import router as api_router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_dirs()
+    setup_logging()
     await init_db()
     yield
 
 
-app = FastAPI(title="MuseCanvas Studio API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="MuseCanvas Studio API", version=APP_VERSION, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

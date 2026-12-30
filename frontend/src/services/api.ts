@@ -33,7 +33,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ status: string; ffmpeg_available: boolean }>('/health'),
+  health: () =>
+    request<{ status: string; version?: string; commit?: string; ffmpeg_available: boolean }>('/health'),
 
   // Projects
   listProjects: () => request<{ projects: CanvasProject[] }>('/projects'),
@@ -267,7 +268,15 @@ export const api = {
   // Tasks
   listTasks: (limit = 100) => request<{ tasks: TaskRecord[] }>(`/tasks?limit=${limit}`),
 
-  // System control
+  // System control & logs
+  getSystemLogs: (limit = 200, level = 'ALL') =>
+    request<{
+      version: string;
+      commit: string;
+      log_file: string;
+      logs: Array<{ ts: string; iso: string; level: string; logger: string; message: string }>;
+    }>(`/system/logs?limit=${limit}&level=${encodeURIComponent(level)}`),
+  clearSystemLogs: () => request<{ ok: boolean }>('/system/logs/clear', { method: 'POST' }),
   shutdownSystem: (stopMuse2api = true) =>
     request<{ ok: boolean; stop_muse2api: boolean }>('/system/shutdown', {
       method: 'POST',

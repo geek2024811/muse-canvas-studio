@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import logging
 import math
 from collections import defaultdict
 from pathlib import Path
@@ -25,6 +26,8 @@ from ..media.processor import (
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
 from .prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
 from .script_writer import generate_storyboard_script, pick_external_text_provider
+
+app_log = logging.getLogger("muse_canvas")
 
 
 def _clip_text(val: str | None, limit: int = 500) -> str | None:
@@ -248,6 +251,13 @@ class WorkflowOrchestrator:
                 "output": output,
             }
         )
+        node_title = (node.get("data") or {}).get("title") or node["id"]
+        if status == "failed":
+            app_log.error("[节点失败] %s (%s): %s", node_title, node["id"], (error or "")[:240])
+        elif status == "completed":
+            app_log.info("[节点完成] %s (%s) · %s", node_title, account_label or "-", (status_message or "已完成")[:180])
+        elif status == "running" and progress in (10, 15, 20, 25):
+            app_log.info("[节点执行] %s (%s): %s", node_title, account_label or "-", (status_message or "")[:180])
 
     async def _emit_run(self, ctx: RunContext, **fields: Any) -> None:
         if "active_message" in fields:

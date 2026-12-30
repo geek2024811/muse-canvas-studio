@@ -216,6 +216,8 @@ export interface PoolConfig {
   muse2api_error?: string | null;
   ffmpeg_available: boolean;
   ffmpeg_path?: string | null;
+  app_version?: string;
+  app_commit?: string;
   accounts: MuseAccount[];
   external_providers: ExternalProvider[];
 }

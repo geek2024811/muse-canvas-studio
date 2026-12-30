@@ -48,7 +48,7 @@ export function SidebarNav() {
     { id: 'assets', label: '素材库', icon: <Layers className="h-4 w-4" /> },
     {
       id: 'tasks',
-      label: '任务中心',
+      label: '任务与日志',
       icon: <ListChecks className="h-4 w-4" />,
       badge: liveActiveCount > 0 ? liveActiveCount : undefined,
     },
@@ -138,6 +138,18 @@ export function SidebarNav() {
             className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-[13px] font-medium text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
           >
             <Power className="h-4 w-4" /> 关闭服务
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePage('tasks')}
+            title="查看软件版本与后台系统日志"
+            className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11.5px] font-medium text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+          >
+            <span>v{poolConfig?.app_version || '1.5.0'}</span>
+            <span className="font-mono text-[10.5px] text-slate-400">
+              {poolConfig?.app_commit || 'studio'}
+            </span>
           </button>
         </div>
       </aside>

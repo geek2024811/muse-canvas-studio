@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  Archive,
   Download,
   Film,
   Image as ImageIcon,
@@ -471,6 +472,16 @@ export function AssetsPage() {
                       <video src={item.url} className="h-full w-full object-contain" controls muted playsInline />
                     ) : item.kind === 'image' ? (
                       <img src={item.url} alt={item.filename} className="h-full w-full object-contain" />
+                    ) : item.filename.endsWith('.zip') ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-amber-50 to-blue-50 px-4 text-center">
+                        <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700 shadow-2xs">
+                          <Archive className="h-6 w-6" />
+                        </span>
+                        <div className="text-[13px] font-bold text-slate-800">导出原件素材包 (ZIP)</div>
+                        <div className="text-[11.5px] leading-relaxed text-slate-500">
+                          内含拼接成片 + 各分镜原片 + 原声轨，方便导入剪映二次精剪
+                        </div>
+                      </div>
                     ) : (
                       <div className="flex h-full items-center justify-center text-sm text-slate-300">
                         {item.filename}
