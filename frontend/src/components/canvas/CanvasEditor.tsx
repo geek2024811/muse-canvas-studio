@@ -39,6 +39,7 @@ function CanvasInner() {
   const selectedNodeId = useAppStore((s) => s.selectedNodeId);
   const activeRun = useAppStore((s) => s.activeRun);
   const focusRequest = useAppStore((s) => s.focusRequest);
+  const fitViewTs = useAppStore((s) => s.fitViewTs);
   const zoomPercent = useAppStore((s) => s.zoomPercent);
 
   const onNodesChange = useAppStore((s) => s.onNodesChange);
@@ -73,6 +74,15 @@ function CanvasInner() {
     }
   }, [focusRequest, nodes, fitView]);
 
+  // Smooth fitView when auto-layout or split expansion runs
+  useEffect(() => {
+    if (!fitViewTs) return;
+    const timer = setTimeout(() => {
+      fitView({ padding: 0.14, duration: 320, maxZoom: 0.96 });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [fitViewTs, fitView]);
+
   // Initial gentle fitView on project switch
   const projectId = useAppStore((s) => s.currentProjectId);
   useEffect(() => {
@@ -100,6 +110,8 @@ function CanvasInner() {
       if (srcDone && tgtDone) {
         return {
           ...edge,
+          type: 'smoothstep',
+          pathOptions: { borderRadius: 18 },
           animated: false,
           style: { stroke: '#22C55E', strokeWidth: 2 },
         };
@@ -107,19 +119,25 @@ function CanvasInner() {
       if (srcDone && tgtActive) {
         return {
           ...edge,
+          type: 'smoothstep',
+          pathOptions: { borderRadius: 18 },
           animated: true,
-          style: { stroke: '#3B82F6', strokeWidth: 2, strokeDasharray: '5 5' },
+          style: { stroke: '#3B82F6', strokeWidth: 2, strokeDasharray: '6 5' },
         };
       }
       if (srcActive || tgt?.status === 'waiting_upstream') {
         return {
           ...edge,
+          type: 'smoothstep',
+          pathOptions: { borderRadius: 18 },
           animated: false,
           style: { stroke: '#3B82F6', strokeWidth: 1.8 },
         };
       }
       return {
         ...edge,
+        type: 'smoothstep',
+        pathOptions: { borderRadius: 18 },
         animated: false,
         style: { stroke: '#94A3B8', strokeWidth: 1.6 },
       };
@@ -205,7 +223,7 @@ function CanvasInner() {
         onNodeClick={(_, node) => selectNode(node.id, true)}
         onPaneClick={() => selectNode(null, false)}
         onMoveEnd={(_, viewport) => setZoomPercent(viewport.zoom * 100)}
-        defaultEdgeOptions={{ type: 'default' }}
+        defaultEdgeOptions={{ type: 'smoothstep' }}
         minZoom={0.35}
         maxZoom={1.8}
         deleteKeyCode={['Backspace', 'Delete']}

@@ -58,6 +58,7 @@ interface AppState {
   edges: Edge[];
   selectedNodeId: string | null;
   focusRequest: { nodeId: string; ts: number } | null;
+  fitViewTs: number;
   zoomPercent: number;
 
   // History
@@ -157,6 +158,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   edges: [],
   selectedNodeId: null,
   focusRequest: null,
+  fitViewTs: 0,
   zoomPercent: 96,
 
   past: [],
@@ -554,9 +556,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   applyAutoLayout: () => {
     get().pushHistory();
     const laidOut = autoLayoutGraph(get().nodes, get().edges);
-    set({ nodes: laidOut, saveState: 'unsaved' });
+    set({ nodes: laidOut, saveState: 'unsaved', fitViewTs: Date.now() });
     scheduleAutoSave(get);
-    get().pushToast('已自动整理画布排版', 'info');
+    get().pushToast('已自动整理画布排版并居中对齐', 'info');
   },
 
   expandSplitShots: (splitNodeId, route) => {
@@ -740,6 +742,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       nodes: mergedNodes,
       edges: [...baseEdges, ...newEdges],
       saveState: 'unsaved',
+      fitViewTs: Date.now(),
     });
     scheduleAutoSave(get);
     get().pushToast(
