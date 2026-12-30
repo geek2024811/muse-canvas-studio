@@ -180,8 +180,19 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
     seg_idx = int(tdata.get("segmentIndex") or 1)
     src_video_path: Path | None = None
     src_frame_path: Path | None = None
-    char_img_path: Path | None = None
+    img_candidates: list[tuple[int, float, Path]] = []
     strip_audio = True
+
+    def _anc_img_rank(nd: dict[str, Any]) -> tuple[int, float]:
+        ad = nd.get("data") or {}
+        cat = str(ad.get("assetCategory") or "").lower()
+        ttl = str(ad.get("title") or "")
+        pos_y = float((nd.get("position") or {}).get("y") or 0.0)
+        if cat == "character" or any(k in ttl for k in ("人物", "主角", "角色", "定妆", "三视图")):
+            return (0, pos_y)
+        if cat == "scene" or any(k in ttl for k in ("场景", "背景", "环境")):
+            return (2, pos_y)
+        return (1, pos_y)
 
     for anc in ancestors:
         ad = anc.get("data") or {}
@@ -204,12 +215,22 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
                     src_frame_path = resolve_local_media_path(ad["previewUrl"])
             elif ad.get("previewUrl"):
                 p = resolve_local_media_path(ad["previewUrl"])
-                if p and not char_img_path:
-                    char_img_path = p
-        elif ak in ("pick", "image") and ad.get("previewUrl") and not char_img_path:
+                if p:
+                    r0, r1 = _anc_img_rank(anc)
+                    img_candidates.append((r0, r1, p))
+        elif ak in ("pick", "image") and ad.get("previewUrl"):
             p = resolve_local_media_path(ad["previewUrl"])
             if p:
-                char_img_path = p
+                r0, r1 = _anc_img_rank(anc)
+                img_candidates.append((r0, r1, p))
+
+    img_candidates.sort(key=lambda item: (item[0], item[1]))
+    ordered_imgs: list[Path] = []
+    for _, _, p in img_candidates:
+        if p not in ordered_imgs:
+            ordered_imgs.append(p)
+    char_img_path = ordered_imgs[0] if ordered_imgs else None
+    extra_img_paths = ordered_imgs[1:3]
 
     pool_cfg = await db.get_pool_settings()
     ext_provs = await db.list_external_providers(include_secret=True)
@@ -225,6 +246,7 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
         source_video_path=src_video_path,
         source_frame_path=src_frame_path,
         character_image_path=char_img_path,
+        extra_image_paths=extra_img_paths,
         strip_audio=strip_audio and not bool(tdata.get("stripRefAudio", False)),
         mode=pool_cfg.get("mode", "mock"),
         muse_client=muse_client,

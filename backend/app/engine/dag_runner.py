@@ -422,16 +422,17 @@ class WorkflowOrchestrator:
 
         node_lookup = {n["id"]: n for n in (ctx.graph.get("nodes") or [])}
 
-        def _parent_image_priority(pid: str) -> int:
+        def _parent_image_priority(pid: str) -> tuple[int, float]:
             pn = node_lookup.get(pid) or {}
             pd = pn.get("data") or {}
             cat = str(pd.get("assetCategory") or "").lower()
             ttl = str(pd.get("title") or "")
+            pos_y = float((pn.get("position") or {}).get("y") or 0.0)
             if cat == "character" or any(k in ttl for k in ("人物", "主角", "角色", "定妆", "三视图")):
-                return 0
+                return (0, pos_y)
             if cat == "scene" or any(k in ttl for k in ("场景", "背景", "环境")):
-                return 2
-            return 1
+                return (2, pos_y)
+            return (1, pos_y)
 
         ordered_parents = sorted(parent_ids, key=_parent_image_priority)
 
@@ -1311,7 +1312,9 @@ class WorkflowOrchestrator:
                             split_strip = bool((pn.get("data") or {}).get("stripAudio", True))
                             break
                     swap_scope = data.get("swapScope") or "full"
-                    cache_key = f"vid|{effective_video_mode}|{swap_scope}|{shared_frame or ref_vid_path}|{ref_img_path}|{split_strip}"
+                    extra_imgs = upstream["image_paths"][1:3]
+                    extra_key = "|".join(str(p) for p in extra_imgs)
+                    cache_key = f"vid|{effective_video_mode}|{swap_scope}|{shared_frame or ref_vid_path}|{ref_img_path}|{extra_key}|{split_strip}"
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
                         if not cached:
@@ -1332,6 +1335,7 @@ class WorkflowOrchestrator:
                                 source_video_path=ref_vid_path,
                                 source_frame_path=shared_frame,
                                 character_image_path=ref_img_path,
+                                extra_image_paths=extra_imgs,
                                 strip_audio=split_strip and not strip_ref_audio,
                                 mode=ctx.mode,
                                 muse_client=muse_client,

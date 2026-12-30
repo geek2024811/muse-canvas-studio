@@ -100,20 +100,30 @@ async def generate_auto_remake_prompt(
     source_video_path: Path | None,
     source_frame_path: Path | None,
     character_image_path: Path | None,
+    extra_image_paths: list[Path] | None = None,
     strip_audio: bool,
     mode: str,
     muse_client: Muse2ApiClient | None,
     external_provider: dict[str, Any] | None = None,
     account_id: str | None = None,
 ) -> dict[str, Any]:
-    """Use Muse Spark multimodal vision (~10s, 0 video quota) to inspect the source video frame + new character photo
-    and synthesize a tailored character-swap / face-only-swap / keyframe-repaint prompt automatically."""
+    """Use configured multimodal vision (e.g. Xiaomi MiMo V2.6 / Muse Spark) to inspect the source video frame +
+    character/outfit/scene reference image(s) and synthesize a tailored swap/repaint prompt automatically."""
     is_route1_edit = node_kind == "video" and (video_mode == "edit" or source_video_path is not None)
     is_route2_repaint = node_kind == "image" and (source_frame_path is not None or source_video_path is not None)
     face_only = swap_scope == "face_only"
+    valid_extras = [p for p in (extra_image_paths or []) if p and p.is_file()][:2]
 
     if is_route1_edit:
-        fallback = DEFAULT_FACE_ONLY_EDIT_PROMPT if face_only else DEFAULT_EDIT_PROMPT
+        if valid_extras and not face_only:
+            fallback = (
+                "@Video1 是输入视频。将 @Video1 中出镜人物完整替换为同一位新主角："
+                "五官脸型、妆容与发型严格取自 @Image1，全身身材比例与服装穿搭严格取自 @Image2"
+                "（仅提取参考图中的单个人物形象融入视频，严禁出现多视图拼图、分屏或多个人影，严禁保留原人物脸型和旧衣服）；"
+                "彻底清除手机顶部状态栏、水印和字幕；严格保留 @Video1 的镜头角度、构图、动作节奏与背景环境。"
+            )
+        else:
+            fallback = DEFAULT_FACE_ONLY_EDIT_PROMPT if face_only else DEFAULT_EDIT_PROMPT
     else:
         fallback = DEFAULT_FACE_ONLY_REPAINT_PROMPT if face_only else DEFAULT_REPAINT_PROMPT
     if is_route1_edit and not strip_audio:
@@ -147,6 +157,8 @@ async def generate_auto_remake_prompt(
             ref_urls.append(file_to_data_url(frame_path, max_bytes=1_500_000))
         if character_image_path and character_image_path.is_file():
             ref_urls.append(file_to_data_url(character_image_path, max_bytes=1_500_000))
+        for ep in valid_extras:
+            ref_urls.append(file_to_data_url(ep, max_bytes=1_500_000))
 
         if not ref_urls:
             return {
@@ -161,7 +173,22 @@ async def generate_auto_remake_prompt(
                 if not strip_audio
                 else ""
             )
-            if len(ref_urls) >= 2:
+            if len(ref_urls) >= 3:
+                meta_prompt = (
+                    f"你是专业 AI 短视频换角导演。我上传了 {len(ref_urls)} 张图："
+                    "第 1 张是原爆款视频画面截图（@Video1），第 2 张是参考图一（@Image1），第 3 张是参考图二（@Image2）"
+                    + ("，第 4 张是参考图三（@Image3）" if len(ref_urls) >= 4 else "")
+                    + "。\n"
+                    "请你先观察 @Image1 和 @Image2 各自的侧重点（例如常见组合：@Image1 为人脸五官/头肩多视图特写，@Image2 为全身身材比例与服装三视图；或一张人物、一张场景），"
+                    "直接输出一段 140~210 字的中文视频编辑提示词给 Muse Video 2.0 使用。\n"
+                    "硬性要求：\n"
+                    "1. 只输出最终提示词正文，严禁输出任何解释、开场白、标题、序号或引号。\n"
+                    "2. 必须以「@Video1 是输入视频。」开头，明确把 @Image1 的真实视觉特征（如五官、发型、头饰等）与 @Image2 的真实视觉特征（如服装颜色款式、全身身材比例等）"
+                    "自然融合为**同一位新主角**，完整替换 @Video1 中的原人物（严禁保留原人物的脸和旧衣服）。\n"
+                    "3. 如果 @Image1 或 @Image2 是多角度三视图/四视图拼图，必须明确写上：「只提取参考图中的单个人物实体融入视频，严禁出现分屏、拼图、白底背景或多个人影」。\n"
+                    f"4. 严格保留 @Video1 的镜头角度、构图、肢体动作节奏与[图1具体背景环境描述]{lip_rule}；彻底清除手机状态栏、水印和字幕。"
+                )
+            elif len(ref_urls) >= 2:
                 if face_only:
                     meta_prompt = (
                         "你是专业 AI 短视频换脸导演。我上传了 2 张图：第 1 张是原爆款视频的画面截图（@Video1），第 2 张是目标新主角参考照（@Image1）。\n"

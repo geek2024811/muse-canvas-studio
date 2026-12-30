@@ -593,13 +593,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     const baseNodes = nodes.filter((n) => !downstreamIds.has(n.id));
     const baseEdges = edges.filter((e) => !downstreamIds.has(e.source) && !downstreamIds.has(e.target));
 
-    // Try to locate an existing character image asset/pick node on the canvas to auto-wire
-    const charNode = baseNodes.find(
-      (n) =>
-        n.id !== splitNodeId &&
-        (n.data.kind === 'pick' ||
-          (n.data.kind === 'asset' && Boolean(n.data.previewUrl) && !n.data.outputVideoUrl)),
-    );
+    // Locate ALL existing image reference asset/pick nodes on the canvas (e.g., face closeup @Image1 + full-body @Image2)
+    const rankRefNode = (n: Node<WorkflowNodeData>) => {
+      const cat = String(n.data.assetCategory || '').toLowerCase();
+      const ttl = String(n.data.title || '');
+      if (cat === 'character' || /(?:人物|主角|角色|定妆|三视图)/.test(ttl)) return 0;
+      if (cat === 'scene' || /(?:场景|背景|环境)/.test(ttl)) return 2;
+      return 1;
+    };
+    const refImageNodes = baseNodes
+      .filter(
+        (n) =>
+          n.id !== splitNodeId &&
+          (n.data.kind === 'pick' ||
+            (n.data.kind === 'asset' && Boolean(n.data.previewUrl) && !n.data.outputVideoUrl)),
+      )
+      .sort((a, b) => rankRefNode(a) - rankRefNode(b) || (a.position?.y ?? 0) - (b.position?.y ?? 0));
 
     const newNodes: Node<WorkflowNodeData>[] = [];
     const newEdges: Edge[] = [];
@@ -611,6 +620,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (route === 'route1_edit') {
       const chainTail = Boolean(splitNode.data.chainTailFrames);
       const vidIds: string[] = [];
+      const defaultMultiPrompt =
+        refImageNodes.length >= 2
+          ? '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为同一位新主角：五官脸型、妆容与发型严格取自 @Image1，全身身材比例与服装穿搭严格取自 @Image2（仅提取参考图中的单个人物形象融入视频，严禁出现分屏、拼图或多个人影，严禁保留原脸型与旧衣服）；彻底清除手机状态栏与水印，严格保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。'
+          : '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 的新主角（严格换成 @Image1 的五官、发型与服装，彻底清除原脸型、旧衣服与手机状态栏）；保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。';
       shots.forEach((shot, i) => {
         const vidId = `vid_edit_${ts}_${shot.index}`;
         vidIds.push(vidId);
@@ -621,8 +634,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           data: {
             kind: 'video',
             title: `换角镜头 ${shot.index} (${(shot.duration_ms / 1000).toFixed(1)}s)`,
-            prompt:
-              '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 的新主角（严格换成 @Image1 的五官、发型与服装，彻底清除原脸型、旧衣服与手机状态栏）；保留 @Video1 的运镜轨迹、镜头角度、肢体动作与场景环境。',
+            prompt: defaultMultiPrompt,
             aspectRatio: 'auto',
             autoDuration: true,
             autoPrompt: true,
@@ -636,9 +648,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           },
         });
         newEdges.push({ id: `e_sp_${vidId}`, source: splitNodeId, target: vidId, type: 'default' });
-        if (charNode) {
-          newEdges.push({ id: `e_ch_${vidId}`, source: charNode.id, target: vidId, type: 'default' });
-        }
+        refImageNodes.forEach((rn, rIdx) => {
+          newEdges.push({ id: `e_ref${rIdx}_${vidId}`, source: rn.id, target: vidId, type: 'default' });
+        });
         // Optional tail-frame continuity chaining: Shot N -> Shot N+1
         if (chainTail && i > 0) {
           newEdges.push({ id: `e_tail_${vidIds[i - 1]}_${vidId}`, source: vidIds[i - 1], target: vidId, type: 'default' });
@@ -727,9 +739,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           { id: `e_pv_${vidId}`, source: pickId, target: vidId, type: 'default' },
           { id: `e_ve_${vidId}`, source: vidId, target: exportId, type: 'default' },
         );
-        if (charNode) {
-          newEdges.push({ id: `e_c_${imgId}`, source: charNode.id, target: imgId, type: 'default' });
-        }
+        refImageNodes.forEach((rn, rIdx) => {
+          newEdges.push({ id: `e_ref${rIdx}_${imgId}`, source: rn.id, target: imgId, type: 'default' });
+        });
       });
 
       newNodes.push({
