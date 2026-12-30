@@ -110,8 +110,7 @@ function CanvasInner() {
       if (srcDone && tgtDone) {
         return {
           ...edge,
-          type: 'smoothstep',
-          pathOptions: { borderRadius: 18 },
+          type: 'default',
           animated: false,
           style: { stroke: '#22C55E', strokeWidth: 2 },
         };
@@ -119,25 +118,22 @@ function CanvasInner() {
       if (srcDone && tgtActive) {
         return {
           ...edge,
-          type: 'smoothstep',
-          pathOptions: { borderRadius: 18 },
+          type: 'default',
           animated: true,
-          style: { stroke: '#3B82F6', strokeWidth: 2, strokeDasharray: '6 5' },
+          style: { stroke: '#3B82F6', strokeWidth: 2, strokeDasharray: '5 5' },
         };
       }
       if (srcActive || tgt?.status === 'waiting_upstream') {
         return {
           ...edge,
-          type: 'smoothstep',
-          pathOptions: { borderRadius: 18 },
+          type: 'default',
           animated: false,
           style: { stroke: '#3B82F6', strokeWidth: 1.8 },
         };
       }
       return {
         ...edge,
-        type: 'smoothstep',
-        pathOptions: { borderRadius: 18 },
+        type: 'default',
         animated: false,
         style: { stroke: '#94A3B8', strokeWidth: 1.6 },
       };
@@ -223,7 +219,7 @@ function CanvasInner() {
         onNodeClick={(_, node) => selectNode(node.id, true)}
         onPaneClick={() => selectNode(null, false)}
         onMoveEnd={(_, viewport) => setZoomPercent(viewport.zoom * 100)}
-        defaultEdgeOptions={{ type: 'smoothstep' }}
+        defaultEdgeOptions={{ type: 'default' }}
         minZoom={0.35}
         maxZoom={1.8}
         deleteKeyCode={['Backspace', 'Delete']}
