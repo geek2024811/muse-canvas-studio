@@ -873,6 +873,237 @@ export function NodeInspector() {
           </div>
         )}
 
+        {/* Panoramic Art Slicer settings */}
+        {data.kind === 'slice' && (
+          <div className="space-y-3.5 rounded-xl border border-fuchsia-100 bg-fuchsia-50/40 p-3.5">
+            {/* Quick platform presets */}
+            <div className="space-y-1.5">
+              <label className="block text-[12.5px] font-semibold text-fuchsia-900">
+                一键平台连屏预设
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    {
+                      label: 'X 5连屏 (9:19)',
+                      layout: 'horizontal_5',
+                      aspect: '9:19',
+                      gutter: 0,
+                    },
+                    {
+                      label: '小红书 3连画卷 (3:4)',
+                      layout: 'horizontal_3',
+                      aspect: '3:4',
+                      gutter: 0,
+                    },
+                    {
+                      label: '小红书 4连画卷 (3:4)',
+                      layout: 'horizontal_4',
+                      aspect: '3:4',
+                      gutter: 0,
+                    },
+                    {
+                      label: '朋友圈九宫格 (1:1)',
+                      layout: 'grid_3x3',
+                      aspect: '1:1',
+                      gutter: 1.5,
+                    },
+                  ] as const
+                ).map((p) => {
+                  const active =
+                    (data.sliceLayout || 'horizontal_5') === p.layout &&
+                    (data.panelAspect || 'auto') === p.aspect;
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() =>
+                        updateNodeData(node.id, {
+                          sliceLayout: p.layout,
+                          panelAspect: p.aspect,
+                          gutterPct: p.gutter,
+                        })
+                      }
+                      className={`rounded-xl border px-2.5 py-2 text-[12px] font-semibold transition ${
+                        active
+                          ? 'border-fuchsia-500 bg-fuchsia-600 text-white shadow-2xs'
+                          : 'border-fuchsia-200/80 bg-white text-slate-700 hover:bg-fuchsia-50'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mode switch */}
+            <div className="space-y-1.5">
+              <label className="block text-[12.5px] font-semibold text-slate-700">处理模式</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ['muse_panorama', 'Muse 21:9 艺术扩图再切'],
+                    ['local_only', '纯本地无损切图 (0消耗)'],
+                  ] as const
+                ).map(([mVal, lbl]) => {
+                  const active = (data.sliceMode || 'muse_panorama') === mVal;
+                  return (
+                    <button
+                      key={mVal}
+                      type="button"
+                      onClick={() => updateNodeData(node.id, { sliceMode: mVal })}
+                      className={`rounded-xl border px-2 py-2 text-[12px] font-semibold transition ${
+                        active
+                          ? 'border-fuchsia-500 bg-fuchsia-50 text-fuchsia-800'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Art style selector for Muse panorama mode */}
+            {(data.sliceMode || 'muse_panorama') === 'muse_panorama' && (
+              <div className="space-y-1.5">
+                <label className="block text-[12.5px] font-semibold text-slate-700">
+                  全景艺术风格（自动铺满左右细节不留空）
+                </label>
+                <select
+                  value={data.artStyle || 'dark_fantasy'}
+                  onChange={(e) => updateNodeData(node.id, { artStyle: e.target.value as any })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] outline-none focus:border-fuchsia-400"
+                >
+                  <option value="dark_fantasy">暗黑奇幻珠宝插画（X 爆款同款高密度细节）</option>
+                  <option value="outpaint_keep">保原图主体 · 无缝左右全景扩图（Outpaint）</option>
+                  <option value="cinema_film">35mm 电影宽银幕胶片艺术大片</option>
+                  <option value="guofeng_scroll">国风工笔重彩繁复长卷</option>
+                  <option value="cyber_mural">赛博霓虹概念艺术壁画</option>
+                  <option value="custom">完全按下方自定义提示词绘制</option>
+                </select>
+                <textarea
+                  rows={3}
+                  value={data.prompt || ''}
+                  onChange={(e) => updateNodeData(node.id, { prompt: e.target.value })}
+                  placeholder="可选补充画面主题、人物/异兽/珠宝/配色描述（不填也能按上方风格 + 上游 @Image1 自动扩出满屏细节全景）..."
+                  className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-[12.5px] leading-relaxed text-slate-800 outline-none focus:border-fuchsia-400"
+                />
+              </div>
+            )}
+
+            {/* Fine grid / aspect / gutter controls */}
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold text-slate-600">切分张数</label>
+                <select
+                  value={data.sliceLayout || 'horizontal_5'}
+                  onChange={(e) => updateNodeData(node.id, { sliceLayout: e.target.value as any })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px]"
+                >
+                  <option value="horizontal_2">横向 2 张</option>
+                  <option value="horizontal_3">横向 3 张</option>
+                  <option value="horizontal_4">横向 4 张</option>
+                  <option value="horizontal_5">横向 5 张</option>
+                  <option value="grid_3x3">3×3 九宫格</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold text-slate-600">单张比例</label>
+                <select
+                  value={data.panelAspect || '9:19'}
+                  onChange={(e) => updateNodeData(node.id, { panelAspect: e.target.value as any })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px]"
+                >
+                  <option value="auto">按原图等分</option>
+                  <option value="9:19">9:19 (X宽景)</option>
+                  <option value="3:4">3:4 (小红书)</option>
+                  <option value="9:16">9:16 (竖屏)</option>
+                  <option value="1:1">1:1 (方图)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11.5px] font-semibold text-slate-600">白缝补偿</label>
+                <select
+                  value={String(data.gutterPct ?? 0)}
+                  onChange={(e) => updateNodeData(node.id, { gutterPct: Number(e.target.value) })}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[12px]"
+                >
+                  <option value="0">0% 无缝滑</option>
+                  <option value="1.5">1.5% 轻缝</option>
+                  <option value="2.5">2.5% 宽缝</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-slate-700">
+              <input
+                type="checkbox"
+                checked={data.hdUpscale ?? true}
+                onChange={(e) => updateNodeData(node.id, { hdUpscale: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-fuchsia-600"
+              />
+              <span>高清防糊超采 + 轻度细节锐化（每张切片宽度 ≥ 900~1080px）</span>
+            </label>
+
+            {/* Output preview + ZIP + individual slices */}
+            {data.slices && data.slices.length > 0 && (
+              <div className="space-y-2.5 border-t border-fuchsia-100 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-bold text-fuchsia-900">
+                    已生成 {data.slices.length} 张高清切片（单张 {data.slices[0].width}×{data.slices[0].height}）
+                  </span>
+                </div>
+                {data.previewUrl && (
+                  <img
+                    src={data.previewUrl}
+                    alt="连屏预览"
+                    className="w-full rounded-xl border border-slate-200 bg-white object-contain"
+                  />
+                )}
+                <div className="flex gap-2">
+                  {data.exportZipUrl && (
+                    <a
+                      href={data.exportZipUrl}
+                      download
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-fuchsia-600 py-2 text-[12.5px] font-semibold text-white hover:bg-fuchsia-700"
+                    >
+                      <Download className="h-4 w-4" /> 一键打包下载全套图 (ZIP)
+                    </a>
+                  )}
+                  {data.fullImageUrl && (
+                    <a
+                      href={data.fullImageUrl}
+                      download
+                      className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Full原图
+                    </a>
+                  )}
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {data.slices.map((sl) => (
+                    <a
+                      key={sl.index}
+                      href={sl.url}
+                      download={sl.filename}
+                      title={`点击下载第 ${sl.index} 张 (${sl.width}×${sl.height})`}
+                      className="group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-950"
+                    >
+                      <img src={sl.url} alt={`切片 ${sl.index}`} className="h-20 w-full object-cover" />
+                      <span className="absolute bottom-0.5 right-0.5 rounded bg-slate-900/75 px-1 text-[10px] font-bold text-white">
+                        {String(sl.index).padStart(2, '0')}
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* AI Screenwriter / Storyboard settings */}
         {data.kind === 'write' && (
           <div className="space-y-3 rounded-xl border border-violet-100 bg-violet-50/40 p-3.5">

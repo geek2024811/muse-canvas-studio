@@ -20,6 +20,7 @@ from ..media.processor import (
     prepare_video_ref_data_url,
     probe_media_metadata,
     resolve_local_media_path,
+    slice_panoramic_art,
     split_video_into_shots,
     stitch_videos_ffmpeg,
 )
@@ -616,6 +617,20 @@ class WorkflowOrchestrator:
         if kind == "space":
             if data.get("spaceHtml"):
                 return {"space_html": data["spaceHtml"], "text": upstream["text"]}
+            return None
+
+        if kind == "slice":
+            if data.get("slices") and data.get("previewUrl"):
+                full_p = resolve_local_media_path(data.get("fullImageUrl")) or resolve_local_media_path(
+                    data.get("previewUrl")
+                )
+                return {
+                    "preview_url": data.get("previewUrl"),
+                    "full_image_url": data.get("fullImageUrl"),
+                    "image_path": str(full_p) if full_p else None,
+                    "slices": data.get("slices"),
+                    "export_zip_url": data.get("exportZipUrl"),
+                }
             return None
 
         if kind == "export":
@@ -1692,6 +1707,185 @@ body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc
                     progress=100,
                     status_message="静态沙箱页面已生成",
                     output={"space_html": space_html},
+                )
+                await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                return nid
+
+            # 7.5 PANORAMIC ART SLICER (Mode A: Lossless Local 3/5-Split | Mode B: Muse Image 2.0 21:9 Panorama -> Split)
+            if kind == "slice":
+                slice_mode = data.get("sliceMode") or "local_only"
+                slice_layout = data.get("sliceLayout") or "horizontal_5"
+                panel_aspect = data.get("panelAspect") or "auto"
+                gutter_pct = float(data.get("gutterPct") or 0.0)
+                hd_upscale = bool(data.get("hdUpscale", True))
+                art_style = data.get("artStyle") or "dark_fantasy"
+                user_prompt = (data.get("prompt") or upstream["text"] or "").strip()
+
+                src_img_path: Path | None = upstream["image_paths"][0] if upstream["image_paths"] else None
+                full_img_url: str | None = upstream["image_urls"][0] if upstream["image_urls"] else None
+                used_acc_label: str | None = None
+
+                if slice_mode == "muse_panorama":
+                    style_prompts = {
+                        "dark_fantasy": (
+                            "暗黑奇幻史诗插画风格：深红酒红向暗夜星空的华丽色彩过渡，极高密度细节，"
+                            "缀满精致黄金饰品、祖母绿宝石、珍珠垂坠、繁复纹理与奇幻异兽/长角元素，细腻厚涂光影与微光星尘"
+                        ),
+                        "outpaint_keep": (
+                            "严格保留 @Image1 原主体人物/画面的五官、服装、姿态与色彩风格完全一致，向左右两侧无缝自然全景延展"
+                            "出高密度、层次丰富的连贯场景细节与电影级氛围光影"
+                        ),
+                        "cinema_film": (
+                            "顶级 35mm 电影宽银幕胶片艺术大片：丰富环境纵深、丁达尔戏剧光影、细腻胶片颗粒与叙事感道具陈设"
+                        ),
+                        "guofeng_scroll": (
+                            "极致繁复的国风工笔重彩艺术长卷：金线描边、层峦云雾、琼楼玉宇与华丽服饰飘带从左至右连绵舒展"
+                        ),
+                        "cyber_mural": (
+                            "高密度赛博霓虹概念艺术全景壁画：冷蓝与炽橙霓虹光效、精密机械结构与未来都市立体层次"
+                        ),
+                        "custom": "",
+                    }
+                    style_desc = style_prompts.get(art_style, "")
+                    panorama_ar = "1:1" if slice_layout == "grid_3x3" else "21:9"
+                    ref_part = (
+                        "基于 @Image1 作为核心视觉主角/主元素，"
+                        if src_img_path
+                        else "全新高细节高清艺术创作，"
+                    )
+                    compose_rule = (
+                        "构图铁律：画面必须从最左侧边缘一直到最右侧边缘全程铺满连贯、高密度、繁复精美的视觉主体与环境细节，"
+                        "绝不在左右两端留出大块纯色空白，确保切割成 3 张或 5 张连续竖图后每一张单独看都极度精致耐看；"
+                        "严禁出现任何文字、水印、分割线或画框边框。"
+                    )
+                    full_prompt = " ".join(
+                        p for p in [ref_part, style_desc, user_prompt, compose_rule] if p
+                    ).strip()
+
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "running",
+                        progress=18,
+                        status_message=f"正在调用 Muse Image 2.0 生成 {panorama_ar} 超宽高清全景艺术原图...",
+                    )
+                    await self._emit_run(
+                        ctx,
+                        active_node_id=nid,
+                        active_node_title=title,
+                        active_message=f"正在用 Muse 生成 {panorama_ar} 超宽全景艺术原图...",
+                    )
+
+                    if ctx.mode == "mock":
+                        await asyncio.sleep(0.9)
+                        fname, fpath, fsize = await asyncio.to_thread(
+                            generate_mock_image,
+                            full_prompt[:80] or "21:9 全景艺术大片",
+                            0,
+                            panorama_ar,
+                        )
+                        used_acc_label = "演练全景引擎"
+                    else:
+                        async with image_queue_sem:
+                            ref_urls = (
+                                [file_to_data_url(p, max_bytes=2_500_000) for p in upstream["image_paths"][:3]]
+                                if upstream["image_paths"]
+                                else None
+                            )
+                            fname, fpath, fsize, acc_id = await muse_client.generate_image_async(
+                                prompt=full_prompt,
+                                aspect_ratio=panorama_ar,
+                                ref_data_urls=ref_urls,
+                                model="muse-image-2.0",
+                                account_id=data.get("accountId"),
+                                cancel_event=ctx.cancel_event,
+                            )
+                            used_acc_label = account_labels.get(acc_id or "", acc_id)
+
+                    full_asset = await db.create_asset(
+                        "image",
+                        fname,
+                        str(fpath),
+                        fsize,
+                        ctx.project_id,
+                        nid,
+                        category="general",
+                        label=f"{title[:16]} · Full全景原图",
+                    )
+                    src_img_path = fpath
+                    full_img_url = full_asset["url"]
+                else:
+                    if not src_img_path or not src_img_path.is_file():
+                        raise RuntimeError("请先在上游连接一张图片素材（或切换为「Muse 21:9 全景艺术生图再切」模式）")
+
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "running",
+                    progress=72,
+                    account_label=used_acc_label,
+                    status_message="正在本地高清切分连屏图组并打包 ZIP...",
+                )
+                sliced = await asyncio.to_thread(
+                    slice_panoramic_art,
+                    src_img_path,
+                    slice_layout,
+                    panel_aspect,
+                    gutter_pct,
+                    hd_upscale,
+                )
+
+                saved_slices: list[dict[str, Any]] = []
+                for sl in sliced["slices"]:
+                    a_row = await db.create_asset(
+                        "image",
+                        sl["filename"],
+                        sl["file_path"],
+                        sl["size_bytes"],
+                        ctx.project_id,
+                        nid,
+                        category="general",
+                        label=f"{title[:14]} · 切片{sl['index']:02d}",
+                    )
+                    saved_slices.append(
+                        {
+                            "index": sl["index"],
+                            "url": a_row["url"],
+                            "filename": sl["filename"],
+                            "width": sl["width"],
+                            "height": sl["height"],
+                            "asset_id": a_row["id"],
+                        }
+                    )
+
+                await db.create_asset(
+                    "export",
+                    sliced["zip_filename"],
+                    sliced["zip_path"],
+                    sliced["zip_size"],
+                    ctx.project_id,
+                    nid,
+                    category="export",
+                    label=f"{title[:14]} · {sliced['count']}连屏图包",
+                )
+
+                out = {
+                    "preview_url": sliced["preview_url"],
+                    "full_image_url": full_img_url,
+                    "image_path": str(src_img_path),
+                    "slices": saved_slices,
+                    "export_zip_url": sliced["zip_url"],
+                }
+                ctx.node_outputs[nid] = out
+                ctx.completed_ids.add(nid)
+                await self._emit_node(
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    account_label=used_acc_label or "本地无损切图",
+                    status_message=f"已切出 {sliced['count']} 张高清连屏艺术照（单张 {saved_slices[0]['width']}×{saved_slices[0]['height']}）+ 完整 Full 原图包",
+                    output=out,
                 )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                 return nid

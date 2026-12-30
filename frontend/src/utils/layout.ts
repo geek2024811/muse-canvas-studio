@@ -18,8 +18,8 @@ function estimateNodeHeight(node: Node<WorkflowNodeData>): number {
     est = d.shots && d.shots.length > 0 ? 255 : 165;
   } else if (d.kind === 'asset') {
     est = d.previewUrl ? 285 : 220;
-  } else if (d.kind === 'image' || d.kind === 'pick') {
-    est = d.previewUrl || (d.candidates && d.candidates.length > 0) ? 295 : 240;
+  } else if (d.kind === 'image' || d.kind === 'pick' || d.kind === 'slice') {
+    est = d.previewUrl || (d.candidates && d.candidates.length > 0) || (d.slices && d.slices.length > 0) ? 295 : 240;
   } else if (d.kind === 'write') {
     est = 215;
   } else if (d.kind === 'text') {

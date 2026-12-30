@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Sequence
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from ..config import ASSETS_DIR, EXPORTS_DIR, ensure_dirs, find_ffmpeg
 
@@ -809,3 +809,152 @@ def create_export_zip(
         for arcname, content in text_entries:
             zf.writestr(arcname, content.encode("utf-8"))
     return filename, out_path, out_path.stat().st_size
+
+
+_SLICE_LAYOUT_GRID: dict[str, tuple[int, int]] = {
+    "horizontal_2": (2, 1),
+    "horizontal_3": (3, 1),
+    "horizontal_4": (4, 1),
+    "horizontal_5": (5, 1),
+    "grid_3x3": (3, 3),
+}
+
+_PANEL_ASPECT_VALUES: dict[str, float] = {
+    "9:19": 9.0 / 19.0,
+    "9:16": 9.0 / 16.0,
+    "3:4": 3.0 / 4.0,
+    "4:5": 4.0 / 5.0,
+    "1:1": 1.0,
+}
+
+
+def slice_panoramic_art(
+    image_path: Path,
+    layout: str = "horizontal_5",
+    panel_aspect: str = "auto",
+    gutter_pct: float = 0.0,
+    hd_upscale: bool = True,
+) -> dict[str, Any]:
+    """Slice a panoramic or grid artwork into crisp ordered HD panels + gallery preview + ZIP bundle."""
+    ensure_dirs()
+    cols, rows = _SLICE_LAYOUT_GRID.get(layout, (5, 1))
+    gutter_ratio = max(0.0, min(0.05, float(gutter_pct or 0.0) / 100.0))
+
+    with Image.open(image_path) as raw:
+        im = ImageOps.exif_transpose(raw).convert("RGB")
+
+    src_w, src_h = im.size
+    if src_w < 32 or src_h < 32:
+        raise ValueError("图片尺寸过小，无法切分")
+
+    # Optional center-crop to match exact target platform panel aspect ratio
+    target_panel_ar = _PANEL_ASPECT_VALUES.get((panel_aspect or "auto").strip())
+    if target_panel_ar:
+        # Total width includes cols panels + (cols - 1) gutters
+        total_ar = target_panel_ar * (cols + (cols - 1) * gutter_ratio) / (rows + (rows - 1) * gutter_ratio)
+        cur_ar = src_w / float(src_h)
+        if cur_ar > total_ar * 1.005:
+            new_w = max(cols * 16, int(round(src_h * total_ar)))
+            left = max(0, (src_w - new_w) // 2)
+            im = im.crop((left, 0, left + new_w, src_h))
+        elif cur_ar < total_ar * 0.995:
+            new_h = max(rows * 16, int(round(src_w / total_ar)))
+            top = max(0, (src_h - new_h) // 2)
+            im = im.crop((0, top, src_w, top + new_h))
+
+    work_w, work_h = im.size
+    panel_w_f = work_w / (cols + (cols - 1) * gutter_ratio)
+    panel_h_f = work_h / (rows + (rows - 1) * gutter_ratio)
+    gutter_w_f = panel_w_f * gutter_ratio
+    gutter_h_f = panel_h_f * gutter_ratio
+
+    # HD sharpening + safe upscaling floor (keeps narrow 5-split slices crisp on mobile/X/Xiaohongshu)
+    min_panel_w = 1080 if cols <= 3 else 900
+    uid = uuid.uuid4().hex[:8]
+    slices_out: list[dict[str, Any]] = []
+    pil_panels: list[Image.Image] = []
+    zip_entries: list[tuple[str, Path]] = [(f"00_Full_{image_path.stem}{image_path.suffix or '.png'}", image_path)]
+
+    idx = 0
+    for r in range(rows):
+        y0 = int(round(r * (panel_h_f + gutter_h_f)))
+        y1 = min(work_h, int(round(y0 + panel_h_f)))
+        if r == rows - 1 and gutter_ratio == 0:
+            y1 = work_h
+        for c in range(cols):
+            idx += 1
+            x0 = int(round(c * (panel_w_f + gutter_w_f)))
+            x1 = min(work_w, int(round(x0 + panel_w_f)))
+            if c == cols - 1 and gutter_ratio == 0:
+                x1 = work_w
+            crop = im.crop((x0, y0, max(x0 + 8, x1), max(y0 + 8, y1)))
+
+            if hd_upscale and crop.width < min_panel_w:
+                scale = min(2.5, min_panel_w / float(crop.width))
+                nw = int(round(crop.width * scale))
+                nh = int(round(crop.height * scale))
+                crop = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+                crop = crop.filter(ImageFilter.UnsharpMask(radius=1.1, percent=85, threshold=2))
+
+            fname = f"art_slice_{uid}_{idx:02d}.png"
+            out_path = ASSETS_DIR / fname
+            crop.save(out_path, format="PNG", optimize=True)
+            pil_panels.append(crop)
+            zip_entries.append((f"{idx:02d}_panel_{cols}x{rows}.png", out_path))
+            slices_out.append(
+                {
+                    "index": idx,
+                    "filename": fname,
+                    "file_path": str(out_path),
+                    "url": f"/media/assets/{fname}",
+                    "width": crop.width,
+                    "height": crop.height,
+                    "size_bytes": out_path.stat().st_size,
+                }
+            )
+
+    # Render realistic multi-panel gallery preview with crisp white dividers (matches X / IG / Xiaohongshu carousel look)
+    thumb_h = 520 if rows == 1 else 260
+    thumb_w = max(80, int(round(thumb_h * (pil_panels[0].width / float(max(1, pil_panels[0].height))))))
+    gap_px = 10
+    pad_px = 16
+    prev_w = pad_px * 2 + cols * thumb_w + (cols - 1) * gap_px
+    prev_h = pad_px * 2 + rows * thumb_h + (rows - 1) * gap_px
+    preview_canvas = Image.new("RGB", (prev_w, prev_h), (248, 250, 252))
+
+    p_i = 0
+    for r in range(rows):
+        for c in range(cols):
+            resized = pil_panels[p_i].resize((thumb_w, thumb_h), Image.Resampling.LANCZOS)
+            px = pad_px + c * (thumb_w + gap_px)
+            py = pad_px + r * (thumb_h + gap_px)
+            preview_canvas.paste(resized, (px, py))
+            p_i += 1
+
+    prev_fname = f"art_preview_{uid}.jpg"
+    prev_path = ASSETS_DIR / prev_fname
+    preview_canvas.save(prev_path, format="JPEG", quality=92, optimize=True)
+
+    zip_fname = f"export_art_slices_{uid}.zip"
+    zip_path = EXPORTS_DIR / zip_fname
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for arcname, fp in zip_entries:
+            if fp and fp.is_file():
+                zf.write(fp, arcname=arcname)
+
+    return {
+        "cols": cols,
+        "rows": rows,
+        "count": len(slices_out),
+        "slices": slices_out,
+        "preview_filename": prev_fname,
+        "preview_path": str(prev_path),
+        "preview_url": f"/media/assets/{prev_fname}",
+        "preview_size": prev_path.stat().st_size,
+        "zip_filename": zip_fname,
+        "zip_path": str(zip_path),
+        "zip_url": f"/media/exports/{zip_fname}",
+        "zip_size": zip_path.stat().st_size,
+        "full_width": work_w,
+        "full_height": work_h,
+    }

@@ -411,6 +411,10 @@ async def sync_node_runtime_to_project(
                     data["prompt"] = output["resolved_prompt"]
                 if output.get("auto_prompt_sig"):
                     data["autoPromptSignature"] = output["auto_prompt_sig"]
+                if output.get("slices"):
+                    data["slices"] = output["slices"]
+                if output.get("full_image_url"):
+                    data["fullImageUrl"] = output["full_image_url"]
             changed = True
             break
         if changed:

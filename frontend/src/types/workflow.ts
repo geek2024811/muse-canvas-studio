@@ -5,6 +5,7 @@ export type NodeKind =
   | 'write'
   | 'image'
   | 'pick'
+  | 'slice'
   | 'video'
   | 'space'
   | 'export'
@@ -70,6 +71,15 @@ export interface ScriptSceneItem {
   visual: string;
 }
 
+export interface ArtSliceItem {
+  index: number;
+  url: string;
+  filename: string;
+  width: number;
+  height: number;
+  asset_id?: string;
+}
+
 export interface WorkflowNodeData extends Record<string, unknown> {
   kind: NodeKind;
   title: string;
@@ -124,6 +134,15 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   audioUrl?: string;
   spaceHtml?: string;
   spaceUrl?: string;
+  // Panoramic Art Slicer parameters (for 'slice' node)
+  sliceMode?: 'local_only' | 'muse_panorama';
+  sliceLayout?: 'horizontal_2' | 'horizontal_3' | 'horizontal_4' | 'horizontal_5' | 'grid_3x3';
+  panelAspect?: 'auto' | '9:19' | '9:16' | '3:4' | '4:5' | '1:1';
+  gutterPct?: number;
+  hdUpscale?: boolean;
+  artStyle?: 'dark_fantasy' | 'outpaint_keep' | 'cinema_film' | 'guofeng_scroll' | 'cyber_mural' | 'custom';
+  slices?: ArtSliceItem[];
+  fullImageUrl?: string;
   // Runtime visual state
   status: NodeRuntimeStatus;
   progress?: number;

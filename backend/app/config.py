@@ -6,7 +6,7 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("MUSE_CANVAS_DATA_DIR", str(ROOT_DIR / "data")))

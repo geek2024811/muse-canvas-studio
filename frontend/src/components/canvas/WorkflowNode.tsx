@@ -346,6 +346,61 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
         </div>
       )}
 
+      {data.kind === 'slice' && (
+        <div className="space-y-2.5">
+          {data.previewUrl ? (
+            <div className="relative flex h-[138px] items-center justify-center overflow-hidden rounded-xl border border-fuchsia-100 bg-slate-100">
+              <img
+                src={data.previewUrl}
+                alt={data.title}
+                className="h-full w-full object-contain"
+              />
+              <span className="absolute left-2 top-2 rounded-full bg-fuchsia-600/90 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                {data.slices?.length || 5} 连屏预览
+              </span>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-fuchsia-100 bg-fuchsia-50/50 px-3 py-2.5 text-[12.5px] leading-relaxed text-fuchsia-900">
+              {isActive
+                ? data.statusMessage || '正在生成全景艺术大图并高清切分...'
+                : data.sliceMode === 'local_only'
+                  ? `本地 0 消耗无损切分 · ${
+                      data.sliceLayout === 'grid_3x3'
+                        ? '3×3 九宫格'
+                        : `横向 ${(data.sliceLayout || 'horizontal_5').replace('horizontal_', '')} 连屏`
+                    }`
+                  : `Muse 21:9 全景艺术扩图 → ${
+                      data.sliceLayout === 'grid_3x3'
+                        ? '3×3 九宫格'
+                        : `横向 ${(data.sliceLayout || 'horizontal_5').replace('horizontal_', '')} 连屏`
+                    }`}
+            </div>
+          )}
+          {data.exportZipUrl && (
+            <div className="flex gap-1.5">
+              <a
+                href={data.exportZipUrl}
+                download
+                onClick={(e) => e.stopPropagation()}
+                className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-fuchsia-600 py-1.5 text-[12px] font-semibold text-white hover:bg-fuchsia-700"
+              >
+                打包下载 {data.slices?.length || ''} 张图
+              </a>
+              {data.fullImageUrl && (
+                <a
+                  href={data.fullImageUrl}
+                  download
+                  onClick={(e) => e.stopPropagation()}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Full原图
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {(data.kind === 'asset' || data.kind === 'image' || data.kind === 'pick') && (
         <div className="space-y-2.5">
           {data.kind === 'pick' && data.candidates && data.candidates.length > 1 && isApproval ? (

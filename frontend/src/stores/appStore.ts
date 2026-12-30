@@ -1007,6 +1007,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (ev.output.resolved_duration) patch.duration = ev.output.resolved_duration;
             if (ev.output.resolved_prompt) patch.prompt = ev.output.resolved_prompt;
             if (ev.output.auto_prompt_sig) patch.autoPromptSignature = ev.output.auto_prompt_sig;
+            if (ev.output.slices) patch.slices = ev.output.slices;
+            if (ev.output.full_image_url) patch.fullImageUrl = ev.output.full_image_url;
           }
           set((s) => ({
             nodes: s.nodes.map((n) =>

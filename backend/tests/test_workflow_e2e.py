@@ -497,3 +497,71 @@ def test_novel_chapters_script_and_categorized_assets(tmp_path: Path, monkeypatc
         assert len(scr_out["script_shots"]) == 3
         assert scr_out["episode_title"]
         assert "@Image1" in scr_out["script_shots"][0]["visual_prompt"]
+
+        # 4. Panoramic Art Slicer (5-panel X strip + 3-panel Xiaohongshu seamless scroll)
+        slice_graph = {
+            "nodes": [
+                {
+                    "id": "sl_src",
+                    "type": "workflowNode",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"kind": "asset", "title": "主图", "previewUrl": up_char["url"]},
+                },
+                {
+                    "id": "sl_x5",
+                    "type": "workflowNode",
+                    "position": {"x": 380, "y": 0},
+                    "data": {
+                        "kind": "slice",
+                        "title": "X 5连屏艺术照",
+                        "sliceMode": "muse_panorama",
+                        "sliceLayout": "horizontal_5",
+                        "panelAspect": "9:19",
+                        "gutterPct": 0,
+                        "hdUpscale": True,
+                        "artStyle": "dark_fantasy",
+                    },
+                },
+                {
+                    "id": "sl_xhs3",
+                    "type": "workflowNode",
+                    "position": {"x": 380, "y": 280},
+                    "data": {
+                        "kind": "slice",
+                        "title": "小红书无缝3连",
+                        "sliceMode": "local_only",
+                        "sliceLayout": "horizontal_3",
+                        "panelAspect": "3:4",
+                        "gutterPct": 0,
+                        "hdUpscale": True,
+                    },
+                },
+            ],
+            "edges": [
+                {"id": "e_s1", "source": "sl_src", "target": "sl_x5"},
+                {"id": "e_s2", "source": "sl_src", "target": "sl_xhs3"},
+            ],
+        }
+        sl_proj = client.post(
+            "/api/projects",
+            json={"name": "全景切图测试", "template_type": "blank", "graph_json": slice_graph},
+        ).json()
+        sl_run = client.post(
+            f"/api/projects/{sl_proj['id']}/runs",
+            json={"mode": "mock", "graph_json": slice_graph},
+        ).json()
+        sl_final = None
+        for _ in range(60):
+            st = client.get(f"/api/runs/{sl_run['id']}").json()
+            if st["run"]["status"] in ("completed", "failed", "cancelled"):
+                sl_final = st
+                break
+            time.sleep(0.2)
+        assert sl_final is not None and sl_final["run"]["status"] == "completed", sl_final
+        x5_out = sl_final["nodes"]["sl_x5"]["output"]
+        assert len(x5_out["slices"]) == 5
+        assert x5_out["slices"][0]["width"] >= 450 and x5_out["slices"][0]["height"] >= 900
+        assert (exports_dir / Path(x5_out["export_zip_url"]).name).is_file()
+        xhs3_out = sl_final["nodes"]["sl_xhs3"]["output"]
+        assert len(xhs3_out["slices"]) == 3
+        assert xhs3_out["slices"][0]["width"] >= 400 and xhs3_out["slices"][0]["height"] >= 500
