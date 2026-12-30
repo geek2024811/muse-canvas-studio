@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -10,6 +10,7 @@ import {
   type Node,
 } from '@xyflow/react';
 import {
+  ClipboardPaste,
   Crosshair,
   Film,
   Image as ImageIcon,
@@ -22,6 +23,11 @@ import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import { useAppStore } from '../../stores/appStore';
 import type { NodeKind, WorkflowNodeData } from '../../types/workflow';
+import {
+  extractClipboardPayload,
+  isEditableElement,
+  readClipboardImage,
+} from '../../utils/clipboard';
 import { GroupNode } from './GroupNode';
 import { WorkflowNode } from './WorkflowNode';
 
@@ -56,6 +62,123 @@ function CanvasInner() {
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
   const stopWorkflowRun = useAppStore((s) => s.stopWorkflowRun);
   const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
+  const [paneMenu, setPaneMenu] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
+
+  const pasteIntoCanvas = useCallback(
+    async (
+      payload: { files?: File[]; imageUrl?: string },
+      opts?: { targetAssetId?: string | null; flowPos?: { x: number; y: number } },
+    ) => {
+      const files = payload.files || [];
+      const fallbackFlowPos =
+        opts?.flowPos ||
+        (() => {
+          const rect = reactFlowWrapper.current?.getBoundingClientRect();
+          if (rect) {
+            return screenToFlowPosition({
+              x: rect.left + rect.width * 0.42,
+              y: rect.top + rect.height * 0.42,
+            });
+          }
+          return { x: 160, y: 180 };
+        })();
+
+      if (files.length > 0) {
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          const useExisting = i === 0 && Boolean(opts?.targetAssetId);
+          const nid = useExisting
+            ? opts!.targetAssetId!
+            : addNode('asset', { x: fallbackFlowPos.x + i * 40, y: fallbackFlowPos.y + i * 40 });
+          const existingNode = nodes.find((n) => n.id === nid);
+          const catHint = existingNode?.data.assetCategory;
+          updateNodeData(nid, {
+            ...(!useExisting
+              ? { title: file.name.replace(/\.[^.]+$/, '').slice(0, 22) || '粘贴图片素材' }
+              : {}),
+            status: 'running',
+            statusMessage: `正在上传剪贴板素材 ${file.name}...`,
+          });
+          try {
+            const uploaded = await api.uploadAsset(
+              file,
+              currentProjectId || undefined,
+              nid,
+              catHint,
+            );
+            updateNodeData(nid, {
+              previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
+              outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+              audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
+              assetId: uploaded.id,
+              assetCategory: uploaded.category || catHint,
+              detectedAspectRatio: uploaded.aspect_ratio || undefined,
+              totalDurationMs: uploaded.duration_ms || undefined,
+              status: 'completed',
+              statusMessage: `已粘贴素材：${uploaded.filename}${uploaded.aspect_ratio ? ` (${uploaded.aspect_ratio})` : ''}`,
+            });
+            await refreshAssets();
+            pushToast(
+              useExisting
+                ? `已粘贴替换到当前素材卡「${existingNode?.data.title || '素材'}」`
+                : `已从剪贴板粘贴新建素材卡「${file.name}」`,
+              'success',
+            );
+          } catch (err: any) {
+            updateNodeData(nid, { status: 'failed', error: err?.message || '上传失败' });
+            pushToast(`粘贴上传失败：${err?.message}`, 'error');
+          }
+        }
+        return;
+      }
+
+      if (payload.imageUrl) {
+        const useExisting = Boolean(opts?.targetAssetId);
+        const nid = useExisting ? opts!.targetAssetId! : addNode('asset', fallbackFlowPos);
+        updateNodeData(nid, {
+          status: 'running',
+          statusMessage: '正在拉取剪贴板图片链接...',
+        });
+        try {
+          const imported = await api.importAssetFromUrl(
+            payload.imageUrl,
+            currentProjectId || undefined,
+            nid,
+          );
+          updateNodeData(nid, {
+            previewUrl: imported.kind === 'image' ? imported.url : imported.thumbnail_url || undefined,
+            outputVideoUrl: imported.kind === 'video' ? imported.url : undefined,
+            assetId: imported.id,
+            detectedAspectRatio: imported.aspect_ratio || undefined,
+            totalDurationMs: imported.duration_ms || undefined,
+            status: 'completed',
+            statusMessage: `已粘贴拉取素材：${imported.title || imported.filename}`,
+          });
+          await refreshAssets();
+          pushToast('已从剪贴板图片链接导入素材', 'success');
+        } catch (err: any) {
+          updateNodeData(nid, { status: 'failed', error: err?.message || '拉取失败' });
+          pushToast(`剪贴板链接拉取失败：${err?.message}`, 'error');
+        }
+      }
+    },
+    [nodes, screenToFlowPosition, addNode, updateNodeData, currentProjectId, refreshAssets, pushToast],
+  );
+
+  // Global Ctrl+V paste on canvas (when not typing inside an input/textarea)
+  useEffect(() => {
+    const onPaste = (ev: ClipboardEvent) => {
+      if (isEditableElement(ev.target)) return;
+      const payload = extractClipboardPayload(ev);
+      if (payload.files.length === 0 && !payload.imageUrl) return;
+      ev.preventDefault();
+      const selNode = selectedNodeId ? nodes.find((n) => n.id === selectedNodeId) : null;
+      const targetAssetId = selNode && selNode.data.kind === 'asset' ? selNode.id : null;
+      pasteIntoCanvas(payload, { targetAssetId });
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [selectedNodeId, nodes, pasteIntoCanvas]);
 
   // Sync external zoom changes from TopBar
   useEffect(() => {
@@ -216,8 +339,25 @@ function CanvasInner() {
         onConnect={onConnect}
         onDrop={onDrop}
         onDragOver={onDragOver}
-        onNodeClick={(_, node) => selectNode(node.id, true)}
-        onPaneClick={() => selectNode(null, false)}
+        onNodeClick={(_, node) => {
+          setPaneMenu(null);
+          selectNode(node.id, true);
+        }}
+        onPaneClick={() => {
+          setPaneMenu(null);
+          selectNode(null, false);
+        }}
+        onPaneContextMenu={(event) => {
+          event.preventDefault();
+          const rect = reactFlowWrapper.current?.getBoundingClientRect();
+          const flowPos = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+          setPaneMenu({
+            x: rect ? event.clientX - rect.left : event.clientX,
+            y: rect ? event.clientY - rect.top : event.clientY,
+            flowX: flowPos.x,
+            flowY: flowPos.y,
+          });
+        }}
         onMoveEnd={(_, viewport) => setZoomPercent(viewport.zoom * 100)}
         defaultEdgeOptions={{ type: 'default' }}
         minZoom={0.35}
@@ -238,6 +378,47 @@ function CanvasInner() {
           maskColor="rgba(241, 245, 249, 0.65)"
         />
       </ReactFlow>
+
+      {/* Right-click canvas context menu for quick clipboard image paste */}
+      {paneMenu && (
+        <div
+          style={{ left: paneMenu.x, top: paneMenu.y }}
+          className="absolute z-40 min-w-[210px] overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+        >
+          <button
+            type="button"
+            onClick={async () => {
+              const pos = { x: paneMenu.flowX, y: paneMenu.flowY };
+              setPaneMenu(null);
+              const res = await readClipboardImage();
+              if (res.error) {
+                pushToast(res.error, 'info');
+                return;
+              }
+              await pasteIntoCanvas(
+                { files: res.file ? [res.file] : [], imageUrl: res.imageUrl },
+                { flowPos: pos },
+              );
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+          >
+            <ClipboardPaste className="h-4 w-4 text-blue-600" />
+            <span>粘贴剪贴板图片到此处</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const pos = { x: paneMenu.flowX, y: paneMenu.flowY };
+              setPaneMenu(null);
+              addNode('asset', pos);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <Upload className="h-4 w-4 text-slate-400" />
+            <span>在此新建空白素材卡</span>
+          </button>
+        </div>
+      )}
 
       {/* Bottom Floating Execution Pill (matches reference screenshot) */}
       {isRunningOrPaused && activeRun && (

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  ClipboardPaste,
   Crop,
   Download,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
 import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import { useAppStore } from '../../stores/appStore';
+import { readClipboardImage } from '../../utils/clipboard';
 
 const ASPECT_RATIOS = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '21:9'] as const;
 const PROMPT_PRESETS_KEY = 'muse_canvas_custom_prompt_presets_v1';
@@ -169,6 +171,43 @@ export function NodeInspector() {
       pushToast(`读取章节失败：${err?.message}`, 'error');
     } finally {
       setLoadingChapter(false);
+    }
+  };
+
+  const handlePasteFromClipboard = async () => {
+    const res = await readClipboardImage();
+    if (res.error) {
+      pushToast(res.error, 'info');
+      return;
+    }
+    if (res.file) {
+      await handleUpload(res.file);
+      return;
+    }
+    if (res.imageUrl) {
+      setImportingLink(true);
+      try {
+        const imported = await api.importAssetFromUrl(
+          res.imageUrl,
+          currentProjectId || undefined,
+          node.id,
+        );
+        updateNodeData(node.id, {
+          previewUrl: imported.kind === 'image' ? imported.url : imported.thumbnail_url || undefined,
+          outputVideoUrl: imported.kind === 'video' ? imported.url : undefined,
+          assetId: imported.id,
+          detectedAspectRatio: imported.aspect_ratio || undefined,
+          totalDurationMs: imported.duration_ms || undefined,
+          status: 'completed',
+          statusMessage: `已粘贴拉取素材：${imported.title || imported.filename}`,
+        });
+        await refreshAssets();
+        pushToast('已从剪贴板图片链接导入素材', 'success');
+      } catch (err: any) {
+        pushToast(`剪贴板链接拉取失败：${err?.message}`, 'error');
+      } finally {
+        setImportingLink(false);
+      }
     }
   };
 
@@ -399,6 +438,10 @@ export function NodeInspector() {
               type="button"
               disabled={uploading}
               onClick={() => fileRef.current?.click()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                handlePasteFromClipboard();
+              }}
               onDragOver={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -413,7 +456,7 @@ export function NodeInspector() {
                 const file = e.dataTransfer.files?.[0];
                 if (file) handleUpload(file);
               }}
-              className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed py-6 text-[13.5px] font-medium transition ${
+              className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed py-5 text-[13px] font-medium transition ${
                 dropActive
                   ? 'border-blue-500 bg-blue-50 text-blue-700'
                   : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-400 hover:bg-blue-50/40 hover:text-blue-700'
@@ -425,8 +468,19 @@ export function NodeInspector() {
                   ? '上传处理中...'
                   : dropActive
                     ? '松开鼠标立即上传'
-                    : '点击选择 或 直接拖入图片 / 视频 / 音频'}
+                    : '点击选择、拖入，或右键此处 / 按 Ctrl+V 粘贴图片'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={uploading || importingLink}
+              onClick={handlePasteFromClipboard}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 py-2 text-[13px] font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
+              title="在任意网页右键「复制图片」或截图后，点这里或直接按 Ctrl+V 立即粘贴入节点"
+            >
+              <ClipboardPaste className="h-4 w-4" />
+              从剪贴板粘贴图片 (支持 Ctrl+V / 右键粘贴)
             </button>
 
             {/* Asset role selector (@Image1 character vs @Image2 scene) */}

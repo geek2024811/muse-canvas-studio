@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { Handle, Position, type NodeProps, type Node } from '@xyflow/react';
 import {
   CheckCircle2,
+  ClipboardPaste,
   Download,
   ExternalLink,
   Film,
@@ -16,6 +17,7 @@ import { api } from '../../services/api';
 import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import type { WorkflowNodeData } from '../../types/workflow';
 import { useAppStore } from '../../stores/appStore';
+import { readClipboardImage } from '../../utils/clipboard';
 
 type WorkflowNodeProps = NodeProps<Node<WorkflowNodeData>>;
 
@@ -86,9 +88,59 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
   const pushToast = useAppStore((s) => s.pushToast);
   const [dragOverFile, setDragOverFile] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [cardContextMenu, setCardContextMenu] = useState(false);
   const spec = NODE_CATALOG_MAP[data.kind] || NODE_CATALOG_MAP.text;
 
   const isAssetNode = data.kind === 'asset';
+
+  const handlePasteIntoAssetCard = async () => {
+    setCardContextMenu(false);
+    const res = await readClipboardImage();
+    if (res.error) {
+      pushToast(res.error, 'info');
+      return;
+    }
+    setUploadingFile(true);
+    try {
+      if (res.file) {
+        const uploaded = await api.uploadAsset(
+          res.file,
+          currentProjectId || undefined,
+          id,
+          data.assetCategory,
+        );
+        updateNodeData(id, {
+          previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
+          outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
+          audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
+          assetId: uploaded.id,
+          detectedAspectRatio: uploaded.aspect_ratio || undefined,
+          totalDurationMs: uploaded.duration_ms || undefined,
+          status: 'completed',
+          statusMessage: `已粘贴素材：${uploaded.filename}`,
+        });
+        await refreshAssets();
+        pushToast(`已粘贴图片到「${data.title}」`, 'success');
+      } else if (res.imageUrl) {
+        const imported = await api.importAssetFromUrl(res.imageUrl, currentProjectId || undefined, id);
+        updateNodeData(id, {
+          previewUrl: imported.kind === 'image' ? imported.url : imported.thumbnail_url || undefined,
+          outputVideoUrl: imported.kind === 'video' ? imported.url : undefined,
+          assetId: imported.id,
+          detectedAspectRatio: imported.aspect_ratio || undefined,
+          totalDurationMs: imported.duration_ms || undefined,
+          status: 'completed',
+          statusMessage: `已粘贴拉取素材：${imported.title || imported.filename}`,
+        });
+        await refreshAssets();
+        pushToast(`已从剪贴板链接拉取到「${data.title}」`, 'success');
+      }
+    } catch (err: any) {
+      pushToast(`粘贴上传失败：${err?.message}`, 'error');
+    } finally {
+      setUploadingFile(false);
+    }
+  };
 
   const handleCardDragOver = (e: React.DragEvent) => {
     if (!isAssetNode) return;
@@ -179,10 +231,42 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
           : cardBorder
       }`}
       onDoubleClick={() => selectNode(id, true)}
+      onClick={() => {
+        if (cardContextMenu) setCardContextMenu(false);
+      }}
+      onContextMenu={(e) => {
+        if (!isAssetNode) return;
+        e.preventDefault();
+        e.stopPropagation();
+        selectNode(id, true);
+        setCardContextMenu((v) => !v);
+      }}
       onDragOver={handleCardDragOver}
       onDragLeave={handleCardDragLeave}
       onDrop={handleCardDrop}
     >
+      {cardContextMenu && isAssetNode && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute right-2 top-11 z-30 min-w-[186px] overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+        >
+          <button
+            type="button"
+            onClick={handlePasteIntoAssetCard}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-semibold text-blue-700 hover:bg-blue-50"
+          >
+            <ClipboardPaste className="h-4 w-4 shrink-0" />
+            <span>粘贴剪贴板图片替换</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCardContextMenu(false)}
+            className="mt-0.5 flex w-full items-center justify-center rounded-lg px-2 py-1 text-[11.5px] text-slate-400 hover:bg-slate-50"
+          >
+            取消
+          </button>
+        </div>
+      )}
       {dragOverFile && isAssetNode && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 text-blue-700 backdrop-blur-[1px]">
           <Upload className="mb-1.5 h-6 w-6" />
@@ -453,7 +537,7 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
             </div>
           ) : (
             <div className="flex h-[96px] items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 text-center text-[12.5px] text-slate-400">
-              {data.kind === 'asset' ? '直接把图片/视频拖到此卡片，或点右侧上传' : '等待上游或生成预览图'}
+              {data.kind === 'asset' ? '拖入、右键粘贴，或选中后按 Ctrl+V 粘贴图片' : '等待上游或生成预览图'}
             </div>
           )}
 

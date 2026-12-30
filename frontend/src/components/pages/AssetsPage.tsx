@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  ClipboardPaste,
   Download,
   Film,
   Image as ImageIcon,
@@ -17,6 +18,11 @@ import {
 import { api } from '../../services/api';
 import { useAppStore } from '../../stores/appStore';
 import type { AssetCategory, AssetItem } from '../../types/workflow';
+import {
+  extractClipboardPayload,
+  isEditableElement,
+  readClipboardImage,
+} from '../../utils/clipboard';
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -228,6 +234,52 @@ export function AssetsPage() {
     }
   };
 
+  const handlePasteAssetButton = async () => {
+    const res = await readClipboardImage();
+    if (res.error) {
+      pushToast(res.error, 'info');
+      return;
+    }
+    if (res.file) {
+      await onUpload(res.file);
+    } else if (res.imageUrl) {
+      setImportingLink(true);
+      try {
+        const item = await api.importAssetFromUrl(res.imageUrl, currentProjectId || undefined);
+        await refreshAssets();
+        pushToast(`已从剪贴板链接入库「${item.title || item.filename}」`, 'success');
+      } catch (err: any) {
+        pushToast(`剪贴板链接拉取失败：${err?.message}`, 'error');
+      } finally {
+        setImportingLink(false);
+      }
+    }
+  };
+
+  // Global Ctrl+V paste on Asset Library page
+  useEffect(() => {
+    const onPaste = async (ev: ClipboardEvent) => {
+      if (isEditableElement(ev.target)) return;
+      const payload = extractClipboardPayload(ev);
+      if (payload.files.length === 0 && !payload.imageUrl) return;
+      ev.preventDefault();
+      for (const f of payload.files) {
+        await onUpload(f);
+      }
+      if (payload.files.length === 0 && payload.imageUrl) {
+        try {
+          const item = await api.importAssetFromUrl(payload.imageUrl, currentProjectId || undefined);
+          await refreshAssets();
+          pushToast(`已粘贴入库「${item.title || item.filename}」`, 'success');
+        } catch (err: any) {
+          pushToast(`剪贴板链接拉取失败：${err?.message}`, 'error');
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
   const tabItems: Array<{ key: AssetTabFilter; label: string; count?: number }> = [
     { key: 'all', label: '全部', count: nonIntermediate.length },
     { key: 'character', label: '人物库', count: countByCat('character') },
@@ -304,6 +356,14 @@ export function AssetsPage() {
               title="危险操作：删除所有 AI 生成图、生成视频和导出成片，仅保留原始上传素材（需二次确认）"
             >
               <Trash2 className="h-4 w-4" /> 清空全部生成物(含成片)
+            </button>
+            <button
+              type="button"
+              onClick={handlePasteAssetButton}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-[13px] font-semibold text-blue-700 hover:bg-blue-100"
+              title="在网页右键复制图片或截图后，点这里或直接按 Ctrl+V 入库"
+            >
+              <ClipboardPaste className="h-4 w-4" /> 粘贴图片 (Ctrl+V)
             </button>
             <button
               type="button"
