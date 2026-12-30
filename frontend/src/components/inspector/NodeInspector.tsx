@@ -650,7 +650,7 @@ export function NodeInspector() {
                       });
                       pushToast(
                         res.auto_matched
-                          ? '已看图生成专属提示词！不合适可直接在下方修改（已锁定避免运行覆盖）'
+                          ? `已由 ${res.source} 看图生成专属提示词！不合适可直接在下方修改`
                           : res.error
                             ? `视觉分析暂不可用（${res.error}），已填入通用换角模板`
                             : '已填入通用换角模板提示词，可直接按需修改',

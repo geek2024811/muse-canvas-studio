@@ -114,6 +114,7 @@ export const api = {
     muse2api_base_url?: string;
     muse2api_api_key?: string;
     muse2api_concurrency?: number;
+    vision_model?: string;
   }) =>
     request<PoolConfig>('/pool/config', {
       method: 'PUT',
@@ -157,6 +158,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  testExternalProvider: (pid: string) =>
+    request<{ ok: boolean; model?: string; latency_ms?: number; reply?: string; error?: string }>(
+      `/pool/providers/${pid}/test`,
+      { method: 'POST' },
+    ),
   deleteExternalProvider: (pid: string) =>
     request<any>(`/pool/providers/${pid}`, { method: 'DELETE' }),
 

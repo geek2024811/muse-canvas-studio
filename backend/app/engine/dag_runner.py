@@ -22,7 +22,7 @@ from ..media.processor import (
     stitch_videos_ffmpeg,
 )
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
-from .prompt_matcher import generate_auto_remake_prompt
+from .prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
 
 
 def _clip_text(val: str | None, limit: int = 500) -> str | None:
@@ -644,7 +644,10 @@ class WorkflowOrchestrator:
                     prov = next((p for p in provs if p["id"] == prov_id), None)
                     if not prov:
                         raise RuntimeError("未找到所选外部模型供应商")
-                    text_out = await openai_compat_chat(prov["base_url"], prov["api_key"], prov_model, prompt)
+                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:3]] or None
+                    text_out = await openai_compat_chat(
+                        prov["base_url"], prov["api_key"], prov_model, prompt, ref_data_urls=ref_data_urls
+                    )
                 elif ctx.mode == "mock":
                     await asyncio.sleep(1.0)
                     text_out = (
@@ -700,12 +703,15 @@ class WorkflowOrchestrator:
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
                         if not cached:
+                            ext_provs = await db.list_external_providers(include_secret=True)
+                            ext_vision = pick_external_vision_provider(pool_cfg, ext_provs)
+                            eng_label = ext_vision["name"] if ext_vision else "Muse Spark"
                             await self._emit_node(
                                 ctx,
                                 node,
                                 "running",
                                 progress=8,
-                                status_message="Muse Spark 正在看图自动匹配专属重绘提示词...",
+                                status_message=f"{eng_label} 正在看图自动匹配专属重绘提示词...",
                             )
                             matched = await generate_auto_remake_prompt(
                                 node_kind="image",
@@ -717,6 +723,7 @@ class WorkflowOrchestrator:
                                 strip_audio=True,
                                 mode=ctx.mode,
                                 muse_client=muse_client,
+                                external_provider=ext_vision,
                                 account_id=data.get("accountId"),
                             )
                             cached = matched["prompt"]
@@ -1011,12 +1018,15 @@ class WorkflowOrchestrator:
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
                         if not cached:
+                            ext_provs = await db.list_external_providers(include_secret=True)
+                            ext_vision = pick_external_vision_provider(pool_cfg, ext_provs)
+                            eng_label = ext_vision["name"] if ext_vision else "Muse Spark"
                             await self._emit_node(
                                 ctx,
                                 node,
                                 "running",
                                 progress=8,
-                                status_message="Muse Spark 正在看图自动匹配专属换角提示词...",
+                                status_message=f"{eng_label} 正在看图自动匹配专属换角提示词...",
                             )
                             matched = await generate_auto_remake_prompt(
                                 node_kind="video",
@@ -1028,6 +1038,7 @@ class WorkflowOrchestrator:
                                 strip_audio=split_strip and not strip_ref_audio,
                                 mode=ctx.mode,
                                 muse_client=muse_client,
+                                external_provider=ext_vision,
                                 account_id=data.get("accountId"),
                             )
                             cached = matched["prompt"]

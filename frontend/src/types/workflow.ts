@@ -163,6 +163,7 @@ export interface PoolConfig {
   muse2api_api_key_set: boolean;
   muse2api_connected: boolean;
   muse2api_concurrency: number;
+  vision_model?: string;
   muse2api_version?: string;
   muse2api_error?: string | null;
   ffmpeg_available: boolean;

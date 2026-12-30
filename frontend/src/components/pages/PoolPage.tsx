@@ -59,10 +59,28 @@ export function PoolPage() {
   const [accProxy, setAccProxy] = useState('');
 
   const [showAddProv, setShowAddProv] = useState(false);
-  const [provName, setProvName] = useState('DeepSeek');
-  const [provUrl, setProvUrl] = useState('https://api.deepseek.com/v1');
+  const [provName, setProvName] = useState('小米 MiMo');
+  const [provUrl, setProvUrl] = useState('https://api.xiaomimimo.com/v1');
   const [provKey, setProvKey] = useState('');
-  const [provModels, setProvModels] = useState('deepseek-chat, deepseek-reasoner');
+  const [provModels, setProvModels] = useState('mimo-v2-omni, mimo-v2-flash, mimo-v2-pro');
+  const [testingProvId, setTestingProvId] = useState<string | null>(null);
+
+  const applyProviderPreset = (preset: 'xiaomi' | 'deepseek' | 'openai') => {
+    if (preset === 'xiaomi') {
+      setProvName('小米 MiMo');
+      setProvUrl('https://api.xiaomimimo.com/v1');
+      setProvModels('mimo-v2-omni, mimo-v2-flash, mimo-v2-pro');
+    } else if (preset === 'deepseek') {
+      setProvName('DeepSeek');
+      setProvUrl('https://api.deepseek.com/v1');
+      setProvModels('deepseek-chat, deepseek-reasoner');
+    } else {
+      setProvName('OpenAI / 兼容中转');
+      setProvUrl('https://api.openai.com/v1');
+      setProvModels('gpt-4o-mini, gpt-4o');
+    }
+    setShowAddProv(true);
+  };
 
   const mode = poolConfig?.mode || 'mock';
   const accounts = poolConfig?.accounts || [];
@@ -601,50 +619,123 @@ export function PoolPage() {
 
         {/* External OpenAI-compatible Providers */}
         <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
-          <div className="mb-3.5 flex items-center justify-between">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
             <div>
-              <h2 className="text-[15px] font-bold text-slate-800">外部 OpenAI 兼容模型（可选）</h2>
+              <h2 className="text-[15px] font-bold text-slate-800">外部 OpenAI 兼容模型（支持小米 MiMo · 极速看图提示词 & AI 写作）</h2>
               <p className="mt-0.5 text-[13px] text-slate-500">
-                可接入 DeepSeek / OpenAI / Gemini 等用于「AI 写作」脚本与分镜拆解，与 Muse 生图视频形成组合能力池
+                接入后「AI 看图自动匹配提示词」和「AI 写作」将直接走外部高速 API（2–4 秒返回），不再占用 Muse 账号对话通道
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowAddProv((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => applyProviderPreset('xiaomi')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-orange-200 bg-orange-50 px-3.5 py-2 text-[13px] font-semibold text-orange-700 hover:bg-orange-100"
+              >
+                <Zap className="h-4 w-4" /> 一键接入小米 MiMo
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddProv((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-[13px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-4 w-4" /> 添加外部模型
+              </button>
+            </div>
+          </div>
+
+          {/* Default auto-prompt vision model selector */}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-100 bg-violet-50/50 px-4 py-3">
+            <div>
+              <div className="text-[13px] font-semibold text-violet-900">
+                AI 看图自动匹配提示词默认引擎
+              </div>
+              <div className="text-[12px] text-violet-700/80">
+                默认自动优先走外部视觉模型（如小米 mimo-v2-omni），免抢占 Muse 视频队列；若未配置则回退 Muse Spark
+              </div>
+            </div>
+            <select
+              value={poolConfig?.vision_model || 'auto'}
+              onChange={async (e) => {
+                try {
+                  await api.updatePoolConfig({ vision_model: e.target.value });
+                  await refreshPool();
+                  pushToast('已更新自动提示词视觉引擎', 'success');
+                } catch (err: any) {
+                  pushToast(`更新失败：${err?.message}`, 'error');
+                }
+              }}
+              className="rounded-xl border border-violet-200 bg-white px-3 py-2 text-[13px] font-medium text-slate-700 outline-none focus:border-violet-400"
             >
-              <Plus className="h-4 w-4" /> 添加外部模型
-            </button>
+              <option value="auto">自动优先外部视觉模型（推荐 · 不占 Muse）</option>
+              {providers.map((p) =>
+                p.models.map((m) => (
+                  <option key={`${p.id}:${m}`} value={`provider:${p.id}:${m}`}>
+                    固定使用：{p.name} · {m}
+                  </option>
+                )),
+              )}
+              <option value="muse-spark">仅用 Muse Spark（走 Muse 账号通道）</option>
+            </select>
           </div>
 
           {showAddProv && (
-            <div className="mb-4 grid grid-cols-1 gap-3.5 rounded-2xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-2">
-              <input
-                value={provName}
-                onChange={(e) => setProvName(e.target.value)}
-                placeholder="供应商名称（如 DeepSeek）"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
-              />
-              <input
-                value={provUrl}
-                onChange={(e) => setProvUrl(e.target.value)}
-                placeholder="Base URL（如 https://api.deepseek.com/v1）"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
-              />
-              <input
-                type="password"
-                value={provKey}
-                onChange={(e) => setProvKey(e.target.value)}
-                placeholder="API Key (sk-...)"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
-              />
-              <input
-                value={provModels}
-                onChange={(e) => setProvModels(e.target.value)}
-                placeholder="模型列表（逗号分隔）"
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
-              />
-              <div className="flex justify-end gap-2 md:col-span-2">
+            <div className="mb-4 space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                <span className="font-semibold text-slate-500">快速预设：</span>
+                <button
+                  type="button"
+                  onClick={() => applyProviderPreset('xiaomi')}
+                  className="rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1 font-semibold text-orange-700 hover:bg-orange-100"
+                >
+                  小米 MiMo (视觉+写作)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyProviderPreset('deepseek')}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  DeepSeek
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyProviderPreset('openai')}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  OpenAI / 兼容中转
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                <input
+                  value={provName}
+                  onChange={(e) => setProvName(e.target.value)}
+                  placeholder="供应商名称（如 小米 MiMo）"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
+                />
+                <input
+                  value={provUrl}
+                  onChange={(e) => setProvUrl(e.target.value)}
+                  placeholder="Base URL（如 https://api.xiaomimimo.com/v1）"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
+                />
+                <input
+                  type="password"
+                  value={provKey}
+                  onChange={(e) => setProvKey(e.target.value)}
+                  placeholder="API Key (sk-... / tp-...)"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
+                />
+                <input
+                  value={provModels}
+                  onChange={(e) => setProvModels(e.target.value)}
+                  placeholder="模型列表（逗号分隔，首项优先用于测试/视觉）"
+                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[13.5px]"
+                />
+              </div>
+              <p className="text-[12px] text-slate-500">
+                小米 MiMo 提示：按量 Key（<code className="rounded bg-slate-200/70 px-1">sk-...</code>）默认地址为 <code className="rounded bg-slate-200/70 px-1">https://api.xiaomimimo.com/v1</code>，视觉看图推荐放 <code className="rounded bg-slate-200/70 px-1">mimo-v2-omni</code> 在最前面；如果你的控制台是 V2.6 模型名也可直接改填。
+              </p>
+              <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddProv(false)}
@@ -655,7 +746,7 @@ export function PoolPage() {
                 <button
                   type="button"
                   onClick={handleAddProvider}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-[13px] font-semibold text-white"
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-blue-700"
                 >
                   保存模型源
                 </button>
@@ -664,30 +755,66 @@ export function PoolPage() {
           )}
 
           {providers.length === 0 ? (
-            <div className="text-[13.5px] text-slate-400">暂未配置外部模型，默认全部 AI 写作与图视频均由 Muse 能力池执行。</div>
+            <div className="text-[13.5px] text-slate-400">
+              暂未配置外部模型，点上方「一键接入小米 MiMo」粘入你的 API Key 即可让看图提示词和 AI 写作提速且不占 Muse 通道。
+            </div>
           ) : (
             <div className="space-y-2.5">
               {providers.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-200/80 px-4 py-3 text-[13.5px]"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 px-4 py-3 text-[13.5px]"
                 >
-                  <div>
-                    <div className="font-semibold text-slate-800">{p.name}</div>
-                    <div className="text-[12.5px] text-slate-400">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 font-semibold text-slate-800">
+                      <span>{p.name}</span>
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-normal text-slate-500">
+                        {p.api_key_masked}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[12.5px] text-slate-400">
                       {p.base_url} · 模型：{p.models.join(', ')}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.deleteExternalProvider(p.id);
-                      await refreshPool();
-                    }}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={testingProvId === p.id}
+                      onClick={async () => {
+                        setTestingProvId(p.id);
+                        try {
+                          const r = await api.testExternalProvider(p.id);
+                          if (r.ok) {
+                            pushToast(
+                              `连通成功！${p.name} (${r.model}) 响应耗时 ${r.latency_ms}ms`,
+                              'success',
+                            );
+                          } else {
+                            pushToast(`测试失败 (${r.model})：${r.error}`, 'error');
+                          }
+                        } catch (err: any) {
+                          pushToast(`测试异常：${err?.message}`, 'error');
+                        } finally {
+                          setTestingProvId(null);
+                        }
+                      }}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {testingProvId === p.id ? '测试中...' : '测试连通'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteExternalProvider(p.id);
+                        await refreshPool();
+                        pushToast(`已删除「${p.name}」`, 'info');
+                      }}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      title="删除模型源"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

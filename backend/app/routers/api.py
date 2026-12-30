@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from pydantic import BaseModel
 from ..config import ASSETS_DIR, ensure_dirs, find_ffmpeg
 from ..db import database as db
 from ..engine.dag_runner import ORCHESTRATOR
-from ..engine.prompt_matcher import generate_auto_remake_prompt
+from ..engine.prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
 from ..media.link_importer import LinkImportError, import_media_from_url
 from ..media.processor import (
     extract_portrait_headshot,
@@ -25,7 +26,7 @@ from ..media.processor import (
     probe_media_metadata,
     resolve_local_media_path,
 )
-from ..providers.muse2api_client import Muse2ApiClient, Muse2ApiError
+from ..providers.muse2api_client import Muse2ApiClient, Muse2ApiError, openai_compat_chat
 
 router = APIRouter(prefix="/api")
 
@@ -58,6 +59,7 @@ class PoolConfigReq(BaseModel):
     muse2api_base_url: str | None = None
     muse2api_api_key: str | None = None
     muse2api_concurrency: int | None = None
+    vision_model: str | None = None
 
 
 class TestConnReq(BaseModel):
@@ -195,6 +197,8 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
                 char_img_path = p
 
     pool_cfg = await db.get_pool_settings()
+    ext_provs = await db.list_external_providers(include_secret=True)
+    ext_vision = pick_external_vision_provider(pool_cfg, ext_provs)
     muse_client = Muse2ApiClient(
         pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
         pool_cfg.get("muse2api_api_key", ""),
@@ -209,6 +213,7 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
         strip_audio=strip_audio and not bool(tdata.get("stripRefAudio", False)),
         mode=pool_cfg.get("mode", "mock"),
         muse_client=muse_client,
+        external_provider=ext_vision,
         account_id=tdata.get("accountId"),
     )
 
@@ -340,6 +345,7 @@ async def _build_pool_response() -> dict[str, Any]:
         "muse2api_api_key_set": bool(cfg.get("muse2api_api_key")),
         "muse2api_connected": connected,
         "muse2api_concurrency": int(cfg.get("muse2api_concurrency", 3)),
+        "vision_model": cfg.get("vision_model", "auto"),
         "muse2api_error": muse_error,
         "ffmpeg_available": bool(ffmpeg),
         "ffmpeg_path": ffmpeg,
@@ -425,6 +431,35 @@ async def muse_keepalive_all():
 @router.post("/pool/providers")
 async def add_provider(req: AddProviderReq):
     return await db.create_external_provider(req.name, req.base_url, req.api_key, req.models)
+
+
+@router.post("/pool/providers/{pid}/test")
+async def test_provider(pid: str):
+    provs = await db.list_external_providers(include_secret=True)
+    prov = next((p for p in provs if p["id"] == pid), None)
+    if not prov:
+        raise HTTPException(404, "未找到该外部模型供应商")
+    model = (prov.get("models") or [""])[0]
+    if not model:
+        raise HTTPException(400, "该供应商未配置可用模型名")
+    t0 = time.monotonic()
+    try:
+        reply = await openai_compat_chat(
+            prov["base_url"], prov["api_key"], model, "请只回复：OK"
+        )
+        return {
+            "ok": True,
+            "model": model,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "reply": (reply or "").strip()[:80],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": model,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "error": str(exc)[:240],
+        }
 
 
 @router.delete("/pool/providers/{pid}")

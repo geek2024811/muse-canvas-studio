@@ -269,12 +269,24 @@ class Muse2ApiClient:
         return filename, out_path, len(resp.content)
 
 
-async def openai_compat_chat(base_url: str, api_key: str, model: str, prompt: str) -> str:
+async def openai_compat_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    ref_data_urls: list[str] | None = None,
+) -> str:
     url = f"{base_url.rstrip('/')}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    content: Any = prompt
+    if ref_data_urls:
+        parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for data_url in ref_data_urls:
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        content = parts
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
         "stream": False,
     }
     async with httpx.AsyncClient(timeout=120.0) as client:

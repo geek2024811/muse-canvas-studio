@@ -45,6 +45,7 @@ DEFAULT_POOL_SETTINGS: dict[str, Any] = {
     "muse2api_base_url": "http://127.0.0.1:18610",
     "muse2api_api_key": "",
     "muse2api_concurrency": 3,
+    "vision_model": "auto",
 }
 
 

@@ -6,7 +6,53 @@ from pathlib import Path
 from typing import Any
 
 from ..media.processor import extract_video_thumbnail, file_to_data_url
-from ..providers.muse2api_client import Muse2ApiClient
+from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
+
+VISION_MODEL_HINTS = ("omni", "vl", "vision", "4o", "gemini", "claude", "mimo-v2")
+
+
+def pick_external_vision_provider(
+    pool_cfg: dict[str, Any], providers: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Resolve which external OpenAI-compatible vision model should handle auto-prompt (avoiding Muse chat contention)."""
+    sel = (pool_cfg.get("vision_model") or "auto").strip()
+    if sel == "muse-spark":
+        return None
+    enabled = [p for p in providers if p.get("enabled") and p.get("api_key") and p.get("models")]
+    if not enabled:
+        return None
+
+    if sel.startswith("provider:"):
+        parts = sel.split(":", 2)
+        if len(parts) == 3:
+            _, pid, mdl = parts
+            prov = next((p for p in enabled if p["id"] == pid), None)
+            if prov:
+                return {
+                    "name": prov["name"],
+                    "base_url": prov["base_url"],
+                    "api_key": prov["api_key"],
+                    "model": mdl,
+                }
+
+    # Auto mode: prefer vision-capable model (e.g. Xiaomi mimo-v2-omni) from configured third-party providers
+    for prov in enabled:
+        for m in prov.get("models") or []:
+            ml = m.lower()
+            if any(h in ml for h in VISION_MODEL_HINTS):
+                return {
+                    "name": prov["name"],
+                    "base_url": prov["base_url"],
+                    "api_key": prov["api_key"],
+                    "model": m,
+                }
+    first = enabled[0]
+    return {
+        "name": first["name"],
+        "base_url": first["base_url"],
+        "api_key": first["api_key"],
+        "model": first["models"][0],
+    }
 
 DEFAULT_EDIT_PROMPT = (
     "@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 中的新主角"
@@ -57,6 +103,7 @@ async def generate_auto_remake_prompt(
     strip_audio: bool,
     mode: str,
     muse_client: Muse2ApiClient | None,
+    external_provider: dict[str, Any] | None = None,
     account_id: str | None = None,
 ) -> dict[str, Any]:
     """Use Muse Spark multimodal vision (~10s, 0 video quota) to inspect the source video frame + new character photo
@@ -82,7 +129,13 @@ async def generate_auto_remake_prompt(
             tmp_thumb = thumb[1]
 
     try:
-        if mode == "mock" or not muse_client:
+        if mode == "mock" and not external_provider:
+            return {
+                "prompt": fallback,
+                "auto_matched": False,
+                "source": "template_mock",
+            }
+        if not external_provider and not muse_client:
             return {
                 "prompt": fallback,
                 "auto_matched": False,
@@ -164,12 +217,33 @@ async def generate_auto_remake_prompt(
                 "以「以 @Image1 为主角」开头，只输出提示词正文，不要任何多余解释。"
             )
 
-        raw_reply = await muse_client.chat_completion(
-            meta_prompt,
-            model="muse-spark",
-            ref_data_urls=ref_urls,
-            account_id=account_id,
-        )
+        raw_reply = ""
+        used_source = "muse-spark"
+        ext_err: str | None = None
+        if external_provider:
+            try:
+                raw_reply = await openai_compat_chat(
+                    external_provider["base_url"],
+                    external_provider["api_key"],
+                    external_provider["model"],
+                    meta_prompt,
+                    ref_data_urls=ref_urls,
+                )
+                used_source = f"{external_provider['name']} · {external_provider['model']}"
+            except Exception as exc:
+                ext_err = str(exc)[:180]
+                if not muse_client or mode == "mock":
+                    raise
+
+        if not raw_reply and muse_client and mode != "mock":
+            raw_reply = await muse_client.chat_completion(
+                meta_prompt,
+                model="muse-spark",
+                ref_data_urls=ref_urls,
+                account_id=account_id,
+            )
+            used_source = "muse-spark"
+
         cleaned = _clean_prompt_reply(raw_reply)
         if not cleaned or len(cleaned) < 20:
             return {"prompt": fallback, "auto_matched": False, "source": "empty_reply_fallback"}
@@ -192,7 +266,8 @@ async def generate_auto_remake_prompt(
         return {
             "prompt": cleaned[:420],
             "auto_matched": True,
-            "source": "muse-spark",
+            "source": used_source,
+            **({"warning": f"外部模型回退至 Muse Spark：{ext_err}"} if ext_err and used_source == "muse-spark" else {}),
         }
     except Exception as exc:
         return {
