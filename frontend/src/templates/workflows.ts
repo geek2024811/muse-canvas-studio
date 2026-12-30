@@ -109,7 +109,7 @@ export const NODE_CATALOG: NodeCatalogItem[] = [
       sliceMode: 'muse_panorama',
       sliceLayout: 'horizontal_5',
       panelAspect: '9:19',
-      gutterPct: 0,
+      gutterPct: 1.5,
       hdUpscale: true,
       artStyle: 'dark_fantasy',
       prompt: '',

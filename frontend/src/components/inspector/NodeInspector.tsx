@@ -942,7 +942,7 @@ export function NodeInspector() {
                       label: 'X 5连屏 (9:19)',
                       layout: 'horizontal_5',
                       aspect: '9:19',
-                      gutter: 0,
+                      gutter: 1.5,
                     },
                     {
                       label: '小红书 3连画卷 (3:4)',
