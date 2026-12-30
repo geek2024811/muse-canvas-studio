@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('start', 'stop', 'restart', 'status')]
     [string]$Action = 'start',
     [switch]$NoBrowser
@@ -15,6 +15,23 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 $CanvasPort = 18700
 $MusePort = 18610
 $MuseCdpPort = 19210
+
+function Test-PortOpen([int]$Port, [int]$TimeoutMs = 120) {
+    $client = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+            $client.EndConnect($iar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if ($client) { $client.Dispose() }
+    }
+}
 
 function Get-ListeningPid([int]$Port) {
     $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -106,10 +123,25 @@ function Start-All {
         }
     }
 
+    # Fast path: if both services are already running, open the browser immediately (<100ms)
+    $canvasUp = Test-PortOpen $CanvasPort
+    $museUp = Test-PortOpen $MusePort
+
+    # 1. Start MuseCanvas Studio FIRST so the UI server boots immediately
+    if ($canvasUp) {
+        Write-Host "[MuseCanvas] Already running on port $CanvasPort." -ForegroundColor Green
+    } else {
+        $cPy = Join-Path $CanvasBackend '.venv\Scripts\python.exe'
+        $cOut = Join-Path $DataDir 'canvas-server.log'
+        $cErr = Join-Path $DataDir 'canvas-server.err.log'
+        Write-Host "[MuseCanvas] Starting web studio on port $CanvasPort..." -ForegroundColor Cyan
+        Start-Process -FilePath $cPy -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$CanvasPort" -WorkingDirectory $CanvasBackend -WindowStyle Hidden -RedirectStandardOutput $cOut -RedirectStandardError $cErr
+    }
+
+    # 2. Start muse2api in parallel right after
     if (Test-Path (Join-Path $Muse2ApiRoot 'app.py')) {
-        $existingMuse = Get-ListeningPid $MusePort
-        if ($existingMuse) {
-            Write-Host "[muse2api] Already running on port $MusePort (PID $existingMuse)." -ForegroundColor Green
+        if ($museUp) {
+            Write-Host "[muse2api] Already running on port $MusePort." -ForegroundColor Green
         } else {
             $mPy = Join-Path $Muse2ApiRoot '.venv\Scripts\python.exe'
             $mOut = Join-Path $Muse2ApiRoot 'server.log'
@@ -121,34 +153,31 @@ function Start-All {
         Write-Host "[muse2api] Local folder not found at $Muse2ApiRoot (skipping; connect remote in Pool page)." -ForegroundColor Yellow
     }
 
-    # 2. Start MuseCanvas Studio
-    $existingCanvas = Get-ListeningPid $CanvasPort
-    if ($existingCanvas) {
-        Write-Host "[MuseCanvas] Already running on port $CanvasPort (PID $existingCanvas)." -ForegroundColor Green
-    } else {
-        $cPy = Join-Path $CanvasBackend '.venv\Scripts\python.exe'
-        $cOut = Join-Path $DataDir 'canvas-server.log'
-        $cErr = Join-Path $DataDir 'canvas-server.err.log'
-        Write-Host "[MuseCanvas] Starting web studio on port $CanvasPort..." -ForegroundColor Cyan
-        Start-Process -FilePath $cPy -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$CanvasPort" -WorkingDirectory $CanvasBackend -WindowStyle Hidden -RedirectStandardOutput $cOut -RedirectStandardError $cErr
+    # 3. Wait for MuseCanvas TCP listener (fast 150ms socket check — no CIM/HTTP overhead) and open browser IMMEDIATELY
+    $ready = $canvasUp
+    if (-not $ready) {
+        for ($i = 0; $i -lt 50; $i++) {
+            if (Test-PortOpen $CanvasPort 100) {
+                $ready = $true
+                break
+            }
+            Start-Sleep -Milliseconds 150
+        }
     }
 
-    # 4. Wait for health checks
-    $ready = $false
-    for ($i = 0; $i -lt 25; $i++) {
-        try {
-            $h = Invoke-RestMethod -Uri "http://127.0.0.1:$CanvasPort/api/health" -TimeoutSec 2
-            if ($h.status -eq 'ok') { $ready = $true; break }
-        } catch {}
-        Start-Sleep -Milliseconds 400
+    if ($ready -and (-not $NoBrowser)) {
+        Start-Process "http://127.0.0.1:$CanvasPort"
     }
 
-    # 5. Auto-link local muse2api key on first run if canvas pool key is empty
+    # 4. Non-blocking post-launch first-run auto-link (runs AFTER browser already opened)
     $museEnv = Join-Path $Muse2ApiRoot '.env'
-    if ($ready -and (Test-Path $museEnv)) {
+    $linkedFlag = Join-Path $DataDir '.muse_key_linked'
+    if ($ready -and (Test-Path $museEnv) -and (-not (Test-Path $linkedFlag))) {
         try {
             $pool = Invoke-RestMethod -Uri "http://127.0.0.1:$CanvasPort/api/pool/config" -TimeoutSec 3
-            if (-not $pool.muse2api_api_key_set) {
+            if ($pool.muse2api_api_key_set) {
+                Set-Content -Path $linkedFlag -Value '1' -NoNewline
+            } else {
                 $kLine = Get-Content $museEnv | Where-Object { $_ -match '^MUSE2API_KEY=' } | Select-Object -First 1
                 if ($kLine) {
                     $kVal = ($kLine -replace '^MUSE2API_KEY=', '').Trim()
@@ -158,16 +187,12 @@ function Start-All {
                             muse2api_api_key = $kVal
                         } | ConvertTo-Json
                         Invoke-RestMethod -Method Put -Uri "http://127.0.0.1:$CanvasPort/api/pool/config" -ContentType 'application/json' -Body $syncBody -TimeoutSec 5 | Out-Null
+                        Set-Content -Path $linkedFlag -Value '1' -NoNewline
                         Write-Host "[MuseCanvas] Auto-linked local muse2api API key." -ForegroundColor Green
                     }
                 }
             }
         } catch {}
-    }
-
-    Show-Status
-    if ($ready -and (-not $NoBrowser)) {
-        Start-Process "http://127.0.0.1:$CanvasPort"
     }
 }
 
