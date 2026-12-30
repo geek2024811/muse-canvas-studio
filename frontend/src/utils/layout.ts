@@ -2,7 +2,7 @@ import type { Edge, Node } from '@xyflow/react';
 import type { WorkflowNodeData } from '../types/workflow';
 
 const CARD_WIDTH = 288;
-const COL_GAP = 136; // Generous horizontal corridor for crisp straight/orthogonal wires
+const COL_GAP = 140; // Generous horizontal corridor for crisp smooth wires
 const ROW_GAP = 48;  // Guaranteed vertical gap so cards never collide
 
 function estimateNodeHeight(node: Node<WorkflowNodeData>): number {
@@ -33,11 +33,12 @@ function estimateNodeHeight(node: Node<WorkflowNodeData>): number {
 }
 
 /**
- * Clean left-to-right column-aligned DAG layout:
+ * Clean left-to-right column-aligned DAG layout (Sugiyama-style ALAP pull-right):
  * - Zero overlaps (uses real DOM measured height + content-aware floor)
- * - Pure inputs stay neatly aligned in column 0
- * - Every column is vertically centered on the same horizontal axis so primary pipelines form straight lines
- * - Orders siblings by parent center-Y & segmentIndex to prevent wire crossings
+ * - Pulls source/side-input nodes rightward to min(targetCol) - 1 so edges never jump across
+ *   intermediate columns or cut behind cards (e.g., character ref sits in Col 2 under Split, directly beside Video shots)
+ * - Keeps main pipeline nodes (with incoming parents) above pulled-in side inputs to prevent edge crossings
+ * - Aligns upstream chains horizontally with their direct targets for clean straight primary wires
  */
 export function autoLayoutGraph(
   nodes: Node<WorkflowNodeData>[],
@@ -66,7 +67,7 @@ export function autoLayoutGraph(
     }
   }
 
-  // Longest-path topological column assignment (roots stay at col 0)
+  // 1. Forward longest-path topological column assignment
   const colOf = new Map<string, number>();
   const queue: string[] = [];
   for (const n of layoutable) {
@@ -77,9 +78,11 @@ export function autoLayoutGraph(
   }
 
   const remainingIn = new Map(inDeg);
+  const topoOrder: string[] = [];
   let head = 0;
   while (head < queue.length) {
     const cur = queue[head++];
+    topoOrder.push(cur);
     const curCol = colOf.get(cur) || 0;
     for (const ch of children.get(cur) || []) {
       const nextCol = Math.max(colOf.get(ch) || 0, curCol + 1);
@@ -92,10 +95,37 @@ export function autoLayoutGraph(
 
   // Fallback for any disconnected or cyclic nodes
   for (const n of layoutable) {
-    if (!colOf.has(n.id)) colOf.set(n.id, 0);
+    if (!colOf.has(n.id)) {
+      colOf.set(n.id, 0);
+      topoOrder.push(n.id);
+    }
   }
 
-  // Group nodes by column
+  // 2. Reverse ALAP tightening: pull nodes with children right up next to their earliest target column
+  //    so side inputs (like character reference image) sit directly beside their target nodes with zero skip-column crossings.
+  for (let i = topoOrder.length - 1; i >= 0; i--) {
+    const id = topoOrder[i];
+    const chs = children.get(id) || [];
+    if (chs.length === 0) continue;
+    const minChildCol = Math.min(...chs.map((c) => colOf.get(c) ?? 0));
+    const tightenedCol = minChildCol - 1;
+    if (tightenedCol > (colOf.get(id) ?? 0)) {
+      colOf.set(id, tightenedCol);
+    }
+  }
+
+  // Normalize so leftmost occupied column is always 0
+  let minCol = Infinity;
+  for (const c of colOf.values()) {
+    if (c < minCol) minCol = c;
+  }
+  if (minCol > 0 && Number.isFinite(minCol)) {
+    for (const [id, c] of colOf.entries()) {
+      colOf.set(id, c - minCol);
+    }
+  }
+
+  // 3. Group nodes by column
   const columns = new Map<number, Node<WorkflowNodeData>[]>();
   let maxCol = 0;
   for (const n of layoutable) {
@@ -126,7 +156,15 @@ export function autoLayoutGraph(
   const MARGIN_Y = 48;
   const centerY = MARGIN_Y + maxColHeight / 2;
 
-  // Position columns left-to-right; sort each column by parent average center-Y & segmentIndex to minimize crossings
+  const rankKind = (n: Node<WorkflowNodeData>) => {
+    if (n.data.kind === 'text') return 0;
+    if (n.data.kind === 'asset' && n.data.outputVideoUrl) return 1;
+    if (n.data.kind === 'split') return 1;
+    if (n.data.kind === 'asset') return 2;
+    return 3;
+  };
+
+  // 4. Initial left-to-right column positioning
   const centerYMap = new Map<string, number>();
   const posMap = new Map<string, { x: number; y: number }>();
 
@@ -138,19 +176,13 @@ export function autoLayoutGraph(
       const segB = Number(b.data.segmentIndex || 0);
       if (segA && segB && segA !== segB) return segA - segB;
 
-      // In column 0, place video/text inputs above character image inputs cleanly
-      if (c === 0) {
-        const rankKind = (n: Node<WorkflowNodeData>) => {
-          if (n.data.kind === 'text') return 0;
-          if (n.data.kind === 'asset' && n.data.outputVideoUrl) return 1;
-          if (n.data.kind === 'asset') return 2;
-          return 3;
-        };
-        const rkDiff = rankKind(a) - rankKind(b);
-        if (rkDiff !== 0) return rkDiff;
-      }
+      // Continuing main-chain nodes (with upstream parents) stay above newly pulled-in root inputs
+      // so upstream horizontal wires stay on top without crossing side-input fan-outs
+      const hasParentA = (parents.get(a.id) || []).length > 0 ? 0 : 1;
+      const hasParentB = (parents.get(b.id) || []).length > 0 ? 0 : 1;
+      if (hasParentA !== hasParentB) return hasParentA - hasParentB;
 
-      // Otherwise sort by average center-Y of already-positioned parents
+      // Sort sibling branches by average center-Y of already-positioned parents
       const avgParentY = (id: string) => {
         const ps = (parents.get(id) || []).filter((pid) => centerYMap.has(pid));
         if (ps.length === 0) return null;
@@ -159,6 +191,9 @@ export function autoLayoutGraph(
       const pa = avgParentY(a.id);
       const pb = avgParentY(b.id);
       if (pa !== null && pb !== null && Math.abs(pa - pb) > 1) return pa - pb;
+
+      const rkDiff = rankKind(a) - rankKind(b);
+      if (rkDiff !== 0) return rkDiff;
 
       return (a.position?.y ?? 0) - (b.position?.y ?? 0);
     });
@@ -175,10 +210,50 @@ export function autoLayoutGraph(
     }
   }
 
-  const nextLayoutable = layoutable.map((n) => ({
-    ...n,
-    position: posMap.get(n.id) || n.position,
-  }));
+  // 5. Reverse vertical alignment pass: align upstream nodes directly to their target children's center-Y
+  //    (e.g., source video in Col 0 aligns straight horizontally with Split in Col 1 top)
+  for (let c = maxCol - 1; c >= 0; c--) {
+    const colNodes = columns.get(c) || [];
+    if (colNodes.length === 0) continue;
+
+    const deltas: number[] = [];
+    for (const n of colNodes) {
+      const chs = (children.get(n.id) || []).filter((cid) => centerYMap.has(cid));
+      if (chs.length === 0) continue;
+      const targetCenter =
+        chs.reduce((sum, cid) => sum + (centerYMap.get(cid) || 0), 0) / chs.length;
+      const curCenter = centerYMap.get(n.id) || 0;
+      deltas.push(targetCenter - curCenter);
+    }
+
+    if (deltas.length === 0) continue;
+    const shiftY = Math.round(deltas.reduce((s, d) => s + d, 0) / deltas.length);
+    if (Math.abs(shiftY) < 2) continue;
+
+    for (const n of colNodes) {
+      const p = posMap.get(n.id)!;
+      const nh = heightMap.get(n.id) || 200;
+      const ny = p.y + shiftY;
+      posMap.set(n.id, { x: p.x, y: ny });
+      centerYMap.set(n.id, ny + nh / 2);
+    }
+  }
+
+  // 6. Normalize minimum Y to MARGIN_Y so no card ever drifts negative
+  let minY = Infinity;
+  for (const p of posMap.values()) {
+    if (p.y < minY) minY = p.y;
+  }
+  const offsetY = Number.isFinite(minY) ? MARGIN_Y - minY : 0;
+
+  const nextLayoutable = layoutable.map((n) => {
+    const p = posMap.get(n.id);
+    if (!p) return n;
+    return {
+      ...n,
+      position: { x: p.x, y: Math.round(p.y + offsetY) },
+    };
+  });
 
   return [...groups, ...nextLayoutable];
 }

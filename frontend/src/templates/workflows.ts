@@ -369,7 +369,7 @@ export function createViralSwapTemplate(): {
     {
       id: 'vs_char_img',
       type: 'workflowNode',
-      position: { x: 40, y: 310 },
+      position: { x: 390, y: 310 },
       data: {
         kind: 'asset',
         title: '新主角定妆参考图',
@@ -456,7 +456,7 @@ export function createViralRemakeI2VTemplate(): {
     {
       id: 'vr_char_img',
       type: 'workflowNode',
-      position: { x: 30, y: 300 },
+      position: { x: 375, y: 300 },
       data: {
         kind: 'asset',
         title: '新主角锚点图',
