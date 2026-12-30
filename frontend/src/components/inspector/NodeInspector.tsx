@@ -565,7 +565,73 @@ export function NodeInspector() {
 
         {/* Prompt editor */}
         {['write', 'image', 'video', 'space', 'export'].includes(data.kind) && (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            {(data.kind === 'video' || data.kind === 'image') && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[12.5px] font-semibold text-slate-600">人物替换范围</label>
+                  {nodes.filter((n) => n.data.kind === data.kind).length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const scope = data.swapScope || 'full';
+                        nodes
+                          .filter((n) => n.data.kind === data.kind && n.id !== node.id)
+                          .forEach((other) => {
+                            updateNodeData(other.id, {
+                              swapScope: scope,
+                              prompt: data.prompt,
+                              autoPrompt: data.autoPrompt,
+                            });
+                          });
+                        pushToast('已将当前替换模式与提示词同步到全部同类型镜头', 'success');
+                      }}
+                      className="text-[11.5px] font-semibold text-blue-600 hover:underline"
+                    >
+                      同步到全部镜头
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['face_only', '仅换脸 (留原穿搭身材)'],
+                      ['full', '整人替换 (连衣服一起换)'],
+                    ] as const
+                  ).map(([val, lbl]) => {
+                    const active = (data.swapScope || 'full') === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          const nextPrompt =
+                            data.kind === 'video'
+                              ? val === 'face_only'
+                                ? '@Video1 是输入视频。仅将 @Video1 中出镜人物的人脸五官、妆容与神态完整替换为 @Image1 中的新主角（严格还原 @Image1 的五官脸型，严禁把 @Image1 里的衣服带入画面）；完整保留 @Video1 原有的服装穿搭、身材轮廓、手部动作、镜头角度与背景环境不变；彻底清除手机状态栏、水印和字幕。'
+                                : '@Video1 是输入视频。将 @Video1 中出镜人物完整替换为 @Image1 中的新主角（严格换成 @Image1 的五官脸型、发型与服装款式，严禁保留原人物的脸和旧衣服）；保留 @Video1 的镜头角度、动作节奏与背景环境；彻底清除手机状态栏、水印和字幕。'
+                              : val === 'face_only'
+                                ? '@Image1 是原视频分镜首帧，@Image2 是新主角参考照。仅将 @Image1 中人物的人脸五官与妆容替换为 @Image2 新主角（严禁把 @Image2 的衣服带入画面），完整保留 @Image1 原有服装穿搭、身材姿态、构图与背景不变，升级高清电影质感。'
+                                : '@Image1 是原视频分镜首帧，@Image2 是新主角参考照。严格保持 @Image1 的镜头构图、景别与人物动作姿态，将人物完整替换为 @Image2 的新主角（采用 @Image2 的五官、发型与服装），升级高清电影质感并去除水印。';
+                          updateNodeData(node.id, {
+                            swapScope: val,
+                            prompt: nextPrompt,
+                            autoPrompt: true,
+                          });
+                        }}
+                        className={`rounded-xl border px-2.5 py-2 text-[12px] font-semibold transition ${
+                          active
+                            ? 'border-blue-500 bg-blue-50 text-blue-700 shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <label className="block text-[13px] font-semibold text-slate-600">
                 {data.kind === 'export' ? '导出备注' : '生成提示词（支持 @Video1 / @Image1）'}

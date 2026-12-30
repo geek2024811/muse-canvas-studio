@@ -695,7 +695,8 @@ class WorkflowOrchestrator:
                         if t_shot.get("keyframe_path"):
                             src_frame_p = Path(t_shot["keyframe_path"])
                     char_img_p = upstream["image_paths"][0] if upstream["image_paths"] else None
-                    cache_key = f"img|{src_frame_p or src_vid_p}|{char_img_p}"
+                    swap_scope = data.get("swapScope") or "full"
+                    cache_key = f"img|{swap_scope}|{src_frame_p or src_vid_p}|{char_img_p}"
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
                         if not cached:
@@ -709,6 +710,7 @@ class WorkflowOrchestrator:
                             matched = await generate_auto_remake_prompt(
                                 node_kind="image",
                                 video_mode="auto",
+                                swap_scope=swap_scope,
                                 source_video_path=src_vid_p,
                                 source_frame_path=src_frame_p,
                                 character_image_path=char_img_p,
@@ -1004,7 +1006,8 @@ class WorkflowOrchestrator:
                         if pn["id"] in parent_ids and (pn.get("data") or {}).get("kind") == "split":
                             split_strip = bool((pn.get("data") or {}).get("stripAudio", True))
                             break
-                    cache_key = f"vid|{effective_video_mode}|{shared_frame or ref_vid_path}|{ref_img_path}|{split_strip}"
+                    swap_scope = data.get("swapScope") or "full"
+                    cache_key = f"vid|{effective_video_mode}|{swap_scope}|{shared_frame or ref_vid_path}|{ref_img_path}|{split_strip}"
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
                         if not cached:
@@ -1018,6 +1021,7 @@ class WorkflowOrchestrator:
                             matched = await generate_auto_remake_prompt(
                                 node_kind="video",
                                 video_mode=effective_video_mode,
+                                swap_scope=swap_scope,
                                 source_video_path=ref_vid_path,
                                 source_frame_path=shared_frame,
                                 character_image_path=ref_img_path,

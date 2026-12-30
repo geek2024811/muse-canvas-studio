@@ -14,9 +14,21 @@ DEFAULT_EDIT_PROMPT = (
     "彻底清除手机顶部状态栏、边角图标、水印和字幕；严格保留 @Video1 的镜头角度、构图、动作节奏与背景环境。"
 )
 
+DEFAULT_FACE_ONLY_EDIT_PROMPT = (
+    "@Video1 是输入视频。仅将 @Video1 中出镜人物的人脸五官、妆容与神态完整替换为 @Image1 中的新主角"
+    "（必须严格还原 @Image1 的眼型、鼻型、嘴唇与脸型，严禁保留原人物的脸，同时严禁把 @Image1 里的衣服带入画面）；"
+    "完整保留 @Video1 原有的上衣穿搭、身材轮廓、手部动作、镜头角度与背景环境不变；彻底清除手机顶部状态栏、水印和字幕。"
+)
+
 DEFAULT_REPAINT_PROMPT = (
     "@Image1 是原视频分镜首帧，@Image2 是新主角参考照。严格保持 @Image1 的镜头构图、景别角度、动作姿态与背景环境，"
     "将画面人物完整替换为 @Image2 中的新主角（完全采用 @Image2 的五官脸型、发型与服装，严禁保留原人物的脸和旧衣服），"
+    "升级为电影感高清画质，彻底去除手机状态栏、水印与字幕。"
+)
+
+DEFAULT_FACE_ONLY_REPAINT_PROMPT = (
+    "@Image1 是原视频分镜首帧，@Image2 是新主角参考照。仅将 @Image1 中人物的人脸五官、妆容与神态完整替换为 @Image2 中的新主角"
+    "（严格还原 @Image2 的五官脸型，严禁把 @Image2 的衣服带入画面）；完整保留 @Image1 原有的服装穿搭、身材线条、动作姿态、构图与背景环境不变，"
     "升级为电影感高清画质，彻底去除手机状态栏、水印与字幕。"
 )
 
@@ -38,6 +50,7 @@ async def generate_auto_remake_prompt(
     *,
     node_kind: str,
     video_mode: str,
+    swap_scope: str = "full",
     source_video_path: Path | None,
     source_frame_path: Path | None,
     character_image_path: Path | None,
@@ -47,11 +60,15 @@ async def generate_auto_remake_prompt(
     account_id: str | None = None,
 ) -> dict[str, Any]:
     """Use Muse Spark multimodal vision (~10s, 0 video quota) to inspect the source video frame + new character photo
-    and synthesize a tailored character-swap / keyframe-repaint prompt automatically."""
+    and synthesize a tailored character-swap / face-only-swap / keyframe-repaint prompt automatically."""
     is_route1_edit = node_kind == "video" and (video_mode == "edit" or source_video_path is not None)
     is_route2_repaint = node_kind == "image" and (source_frame_path is not None or source_video_path is not None)
+    face_only = swap_scope == "face_only"
 
-    fallback = DEFAULT_EDIT_PROMPT if is_route1_edit else DEFAULT_REPAINT_PROMPT
+    if is_route1_edit:
+        fallback = DEFAULT_FACE_ONLY_EDIT_PROMPT if face_only else DEFAULT_EDIT_PROMPT
+    else:
+        fallback = DEFAULT_FACE_ONLY_REPAINT_PROMPT if face_only else DEFAULT_REPAINT_PROMPT
     if is_route1_edit and not strip_audio:
         fallback += " 严格保留原视频人物的说话口型与嘴唇开合动作。"
 
@@ -92,32 +109,55 @@ async def generate_auto_remake_prompt(
                 else ""
             )
             if len(ref_urls) >= 2:
-                meta_prompt = (
-                    "你是专业 AI 短视频换角导演。我上传了 2 张图：第 1 张是原爆款视频的画面截图，第 2 张是目标新主角参考照。\n"
-                    "请你仔细观察两张图里的人物性别、发型、服装颜色款式、以及第 1 张图的场景背景与动作，"
-                    "直接输出一段 120~180 字的中文视频编辑提示词给 Muse Video 2.0 使用。\n"
-                    "硬性要求：\n"
-                    "1. 只输出最终提示词正文，严禁输出任何解释、开场白、标题、序号或引号。\n"
-                    "2. 必须严格按下面格式填入你看到的真实视觉特征：\n"
-                    "@Video1 是输入视频。将 @Video1 中穿着[图1原服装具体颜色与款式]的[图1原人物特征]完整替换为 "
-                    "@Image1 中穿着[图2新主角服装具体颜色与款式]、[图2新主角发型与五官气质特征]的新主角"
-                    "（必须严格换成 @Image1 的五官脸型、发型与服装款式，严禁保留原人物的脸型和旧衣服）；"
-                    "彻底清除手机顶部状态栏、边角图标、水印和字幕；"
-                    f"严格保留 @Video1 的镜头角度、构图、手部与肢体动作节奏以及[图1具体背景环境描述]{lip_rule}。"
-                )
+                if face_only:
+                    meta_prompt = (
+                        "你是专业 AI 短视频换脸导演。我上传了 2 张图：第 1 张是原爆款视频的画面截图（@Video1），第 2 张是目标新主角参考照（@Image1）。\n"
+                        "本次任务要求【仅换脸、绝对保留原视频的服装穿搭与身材轮廓】：\n"
+                        "请你仔细观察图1原视频人物所穿的服装具体颜色款式与身材/场景，以及图2新主角的五官脸型、妆容和发型（同时识别图2人物穿的衣服以便明确禁止带入），"
+                        "直接输出一段 120~180 字的中文视频编辑提示词给 Muse Video 2.0 使用。\n"
+                        "硬性要求：\n"
+                        "1. 只输出最终提示词正文，严禁输出任何解释、开场白、标题、序号或引号。\n"
+                        "2. 必须严格按下面格式填入真实视觉特征：\n"
+                        "@Video1 是输入视频。仅将 @Video1 中出镜人物的人脸五官、妆容与神态完整替换为 "
+                        "@Image1 中[图2新主角五官与妆容气质特征]的新主角（必须严格还原 @Image1 的眼型、鼻型、嘴唇与脸型，严禁保留原人物的脸，且严禁把 @Image1 里的[图2衣服款式]带入画面）；"
+                        "完整保留 @Video1 原有的[图1原服装具体颜色款式与穿搭风格]、身材轮廓、镜头角度、手部与肢体动作节奏以及[图1具体背景环境描述]"
+                        f"{lip_rule}；彻底清除手机顶部状态栏、边角图标、水印和字幕。"
+                    )
+                else:
+                    meta_prompt = (
+                        "你是专业 AI 短视频换角导演。我上传了 2 张图：第 1 张是原爆款视频的画面截图，第 2 张是目标新主角参考照。\n"
+                        "请你仔细观察两张图里的人物性别、发型、服装颜色款式、以及第 1 张图的场景背景与动作，"
+                        "直接输出一段 120~180 字的中文视频编辑提示词给 Muse Video 2.0 使用。\n"
+                        "硬性要求：\n"
+                        "1. 只输出最终提示词正文，严禁输出任何解释、开场白、标题、序号或引号。\n"
+                        "2. 必须严格按下面格式填入你看到的真实视觉特征：\n"
+                        "@Video1 是输入视频。将 @Video1 中穿着[图1原服装具体颜色与款式]的[图1原人物特征]完整替换为 "
+                        "@Image1 中穿着[图2新主角服装具体颜色与款式]、[图2新主角发型与五官气质特征]的新主角"
+                        "（必须严格换成 @Image1 的五官脸型、发型与服装款式，严禁保留原人物的脸型和旧衣服）；"
+                        "彻底清除手机顶部状态栏、边角图标、水印和字幕；"
+                        f"严格保留 @Video1 的镜头角度、构图、手部与肢体动作节奏以及[图1具体背景环境描述]{lip_rule}。"
+                    )
             else:
                 meta_prompt = (
                     "你是专业 AI 短视频导演。请观察我上传的画面，直接输出一段 100~150 字的中文 Muse Video 2.0 视频编辑提示词，"
                     "以「@Video1 是输入视频。」开头，保留镜头动作与场景，清除水印状态栏。只输出提示词正文，不要任何多余解释。"
                 )
         elif is_route2_repaint:
-            meta_prompt = (
-                "你是专业 AI 影视分镜师。我上传了 2 张图：第 1 张是原视频分镜首帧（@Image1），第 2 张是新主角参考照（@Image2）。\n"
-                "请你仔细观察图1的景别构图、动作、原服装和背景环境，以及图2新主角的五官气质、发型与服装具体颜色款式，"
-                "直接输出一段 110~170 字的中文生图重绘提示词给 Muse Image 2.0 使用。\n"
-                "硬性要求：只输出提示词正文，不要任何解释或引号，必须以「@Image1 是原视频分镜首帧，@Image2 是新主角参考照。」开头，"
-                "明确写出「严格保持 @Image1 的镜头构图、景别角度、动作姿态与[具体场景]，将穿着[图1原服装]的人物完整替换为 @Image2 中穿着[图2新服装]、[图2发型特征]的新主角，严禁保留原人物的脸型和旧衣服，升级电影质感高清画质，彻底去除手机状态栏与水印」。"
-            )
+            if face_only:
+                meta_prompt = (
+                    "你是专业 AI 影视分镜师。我上传了 2 张图：第 1 张是原视频分镜首帧（@Image1），第 2 张是新主角参考照（@Image2）。\n"
+                    "本次要求【仅换脸、严格保留图1原视频的服装穿搭与身材线条】：只输出一段 110~170 字中文提示词正文，不要解释或引号，"
+                    "以「@Image1 是原视频分镜首帧，@Image2 是新主角参考照。」开头，明确写出仅将人脸五官与妆容替换为 @Image2 新主角、"
+                    "严禁把 @Image2 的[图2衣服]带入画面，完整保留 @Image1 原有的[图1服装穿搭]、身材姿态、构图与[图1背景环境]，升级电影感高清画质并去除水印。"
+                )
+            else:
+                meta_prompt = (
+                    "你是专业 AI 影视分镜师。我上传了 2 张图：第 1 张是原视频分镜首帧（@Image1），第 2 张是新主角参考照（@Image2）。\n"
+                    "请你仔细观察图1的景别构图、动作、原服装和背景环境，以及图2新主角的五官气质、发型与服装具体颜色款式，"
+                    "直接输出一段 110~170 字的中文生图重绘提示词给 Muse Image 2.0 使用。\n"
+                    "硬性要求：只输出提示词正文，不要任何解释或引号，必须以「@Image1 是原视频分镜首帧，@Image2 是新主角参考照。」开头，"
+                    "明确写出「严格保持 @Image1 的镜头构图、景别角度、动作姿态与[具体场景]，将穿着[图1原服装]的人物完整替换为 @Image2 中穿着[图2新服装]、[图2发型特征]的新主角，严禁保留原人物的脸型和旧衣服，升级电影质感高清画质，彻底去除手机状态栏与水印」。"
+                )
         else:
             meta_prompt = (
                 "请观察我上传的参考图，用一段 80~140 字的中文直接输出高质量 Muse 视频生成提示词（包含人物外观、服装细节、景别运镜与光影氛围）。"

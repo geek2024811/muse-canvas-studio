@@ -202,6 +202,7 @@ async def auto_match_node_prompt(project_id: str, node_id: str, req: AutoPromptR
     return await generate_auto_remake_prompt(
         node_kind=tdata.get("kind") or "video",
         video_mode=tdata.get("videoMode") or "auto",
+        swap_scope=tdata.get("swapScope") or "full",
         source_video_path=src_video_path,
         source_frame_path=src_frame_path,
         character_image_path=char_img_path,

@@ -54,6 +54,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   duration?: number;       // 4-30 seconds for video
   autoDuration?: boolean;  // automatically match upstream source/split duration (4-15s)
   autoPrompt?: boolean;    // automatically inspect source video + character photo via Muse Spark before running
+  swapScope?: 'full' | 'face_only'; // 'full' replaces face+outfit; 'face_only' swaps face only & keeps original video outfit/body
   candidateCount?: number; // 1-4 candidates for image node
   videoMode?: 'auto' | 'edit' | 'extend';
   stitchMode?: 'concat_normalize' | 'zip_only';
