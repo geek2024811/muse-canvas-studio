@@ -1057,7 +1057,11 @@ export function NodeInspector() {
             )}
             <div className="flex items-center justify-between gap-2">
               <label className="block text-[13px] font-semibold text-slate-600">
-                {data.kind === 'export' ? '导出备注' : '生成提示词（支持 @Video1 / @Image1）'}
+                {data.kind === 'export'
+                  ? '导出备注'
+                  : data.kind === 'write'
+                    ? '编剧润色指令'
+                    : '生成提示词'}
               </label>
               {(data.kind === 'video' || data.kind === 'image') && currentProjectId && (
                 <button
@@ -1086,7 +1090,7 @@ export function NodeInspector() {
                     }
                   }}
                   className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[12px] font-semibold text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
-                  title="用 Muse Spark 自动看原视频截图和新主角照，生成专属提示词供你先看一眼再决定改不改"
+                  title="自动看当前连入的全部原视频帧与参考图，生成带精准 @Video/@Image 分工的提示词"
                 >
                   {matchingPrompt ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1097,6 +1101,120 @@ export function NodeInspector() {
                 </button>
               )}
             </div>
+
+            {/* Live connected @Video / @Image reference tags (exact same ordering as backend) */}
+            {(data.kind === 'video' || data.kind === 'image') &&
+              (() => {
+                const parentIds = Array.from(
+                  new Set(edges.filter((e) => e.target === node.id).map((e) => e.source)),
+                );
+                const parentNodes = parentIds
+                  .map((pid) => nodes.find((n) => n.id === pid))
+                  .filter((n): n is NonNullable<typeof n> => Boolean(n));
+
+                const rankImg = (n: (typeof parentNodes)[number]) => {
+                  const cat = String(n.data.assetCategory || '').toLowerCase();
+                  const ttl = String(n.data.title || '');
+                  if (cat === 'character' || /(?:人物|主角|角色|定妆|三视图)/.test(ttl)) return 0;
+                  if (cat === 'scene' || /(?:场景|背景|环境)/.test(ttl)) return 2;
+                  return 1;
+                };
+
+                const refBadges: Array<{ tag: string; name: string; kind: 'video' | 'image' }> = [];
+
+                const splitParents = parentNodes.filter((n) => n.data.kind === 'split');
+                const videoAssetParents = parentNodes.filter(
+                  (n) => n.data.kind === 'asset' && Boolean(n.data.outputVideoUrl),
+                );
+                const imageParents = parentNodes
+                  .filter(
+                    (n) =>
+                      (n.data.kind === 'asset' && !n.data.outputVideoUrl) ||
+                      n.data.kind === 'pick' ||
+                      n.data.kind === 'image',
+                  )
+                  .sort((a, b) => rankImg(a) - rankImg(b) || (a.position?.y ?? 0) - (b.position?.y ?? 0));
+                const prevVideoParents = parentNodes.filter((n) => n.data.kind === 'video');
+
+                if (data.kind === 'video') {
+                  if (splitParents.length > 0) {
+                    const segLabel = data.segmentIndex ? `拆镜第${data.segmentIndex}段` : splitParents[0].data.title;
+                    refBadges.push({ tag: '@Video1', name: segLabel, kind: 'video' });
+                  } else if (videoAssetParents.length > 0) {
+                    refBadges.push({
+                      tag: '@Video1',
+                      name: videoAssetParents[0].data.title,
+                      kind: 'video',
+                    });
+                  }
+                  let imgIdx = 1;
+                  imageParents.slice(0, 5).forEach((pn) => {
+                    refBadges.push({ tag: `@Image${imgIdx++}`, name: pn.data.title, kind: 'image' });
+                  });
+                  if (prevVideoParents.length > 0) {
+                    refBadges.push({
+                      tag: `@Image${imgIdx++}`,
+                      name: `${prevVideoParents[prevVideoParents.length - 1].data.title} · 尾帧`,
+                      kind: 'image',
+                    });
+                  }
+                } else {
+                  let imgIdx = 1;
+                  if (splitParents.length > 0) {
+                    refBadges.push({
+                      tag: `@Image${imgIdx++}`,
+                      name: data.segmentIndex ? `拆镜第${data.segmentIndex}镜首帧` : '原视频首帧',
+                      kind: 'image',
+                    });
+                  }
+                  imageParents.slice(0, 5).forEach((pn) => {
+                    refBadges.push({ tag: `@Image${imgIdx++}`, name: pn.data.title, kind: 'image' });
+                  });
+                }
+
+                if (refBadges.length === 0) {
+                  return (
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-[11.5px] text-slate-400">
+                      暂未连入参考素材（把左侧视频/图片卡连过来后，会自动显示对应的 @Video1 / @Image1 / @Image2...）
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-1 rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      已连入 {refBadges.length} 份参考（按此编号传给 Muse，点击可插入标签）：
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {refBadges.map((b) => (
+                        <button
+                          key={`${b.tag}_${b.name}`}
+                          type="button"
+                          onClick={() => {
+                            const cur = data.prompt || '';
+                            const sep = cur && !cur.endsWith(' ') ? ' ' : '';
+                            updateNodeData(node.id, {
+                              prompt: `${cur}${sep}${b.tag}`,
+                              autoPrompt: false,
+                            });
+                          }}
+                          title={`点击将 ${b.tag} 插入提示词（对应：${b.name}）`}
+                          className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition ${
+                            b.kind === 'video'
+                              ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          }`}
+                        >
+                          <span className="font-mono font-bold">{b.tag}</span>
+                          <span className="max-w-[130px] truncate text-[11px] opacity-80">
+                            · {b.name}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             <textarea
               rows={5}
               value={data.prompt || ''}

@@ -514,7 +514,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     const nextEdges =
-      connectFromId && kind !== 'group'
+      connectFromId && kind !== 'group' && kind !== 'text' && kind !== 'asset'
         ? [
             ...get().edges,
             {
