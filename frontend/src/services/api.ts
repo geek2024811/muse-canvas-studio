@@ -236,6 +236,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ scope }),
     }),
+  copyFilesToClipboard: (urls: string[]) =>
+    request<{ ok: boolean; count: number; files: string[] }>('/assets/copy-files-clipboard', {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
+  openAssetsFolder: (urls: string[]) =>
+    request<{ ok: boolean; count: number; folder: string }>('/assets/open-folder', {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
 
   // Novels (upload + chapter split)
   parseNovel: (payload: { file?: File; raw_text?: string; title?: string }) => {

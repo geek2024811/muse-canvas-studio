@@ -14,7 +14,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from ..config import APP_VERSION, ASSETS_DIR, LOGS_DIR, ensure_dirs, find_ffmpeg, get_git_commit
+from ..config import APP_VERSION, ASSETS_DIR, EXPORTS_DIR, LOGS_DIR, ensure_dirs, find_ffmpeg, get_git_commit
 from ..db import database as db
 from ..logging_buffer import clear_log_buffer, get_recent_logs
 from ..engine.dag_runner import ORCHESTRATOR
@@ -942,6 +942,103 @@ async def get_novel_chapter_endpoint(novel_id: str, chapter_index: int):
         raise HTTPException(404, str(exc)) from exc
     except IndexError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+class LocalFilesReq(BaseModel):
+    urls: list[str]
+    folder_label: str | None = None
+
+
+def _resolve_safe_media_files(urls: list[str]) -> list[Path]:
+    resolved: list[Path] = []
+    for u in (urls or [])[:20]:
+        p = resolve_local_media_path(u)
+        if p and p.is_file() and p not in resolved:
+            resolved.append(p)
+    return resolved
+
+
+@router.post("/assets/copy-files-clipboard")
+async def copy_assets_to_clipboard(req: LocalFilesReq):
+    """Put one or more local media files into the Windows system clipboard (CF_HDROP) for Ctrl+V into X/apps."""
+    if sys.platform != "win32":
+        raise HTTPException(400, "系统多文件剪贴板仅支持本机 Windows，请改用「一键打包下载 ZIP」")
+    paths = _resolve_safe_media_files(req.urls)
+    if not paths:
+        raise HTTPException(404, "未找到可复制的本地图片文件")
+
+    def _set_win_clipboard(file_paths: list[Path]) -> None:
+        env = dict(os.environ)
+        env["MUSE_CLIP_PATHS"] = json.dumps([str(p) for p in file_paths], ensure_ascii=False)
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$arr = ConvertFrom-Json $env:MUSE_CLIP_PATHS; "
+            "$col = New-Object System.Collections.Specialized.StringCollection; "
+            "foreach ($item in $arr) { [void]$col.Add([string]$item) }; "
+            "[System.Windows.Forms.Clipboard]::SetFileDropList($col)"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "Clipboard error").strip()[:200])
+
+    try:
+        await asyncio.to_thread(_set_win_clipboard, paths)
+    except Exception as exc:
+        raise HTTPException(500, f"写入系统剪贴板失败：{exc}") from exc
+
+    return {"ok": True, "count": len(paths), "files": [p.name for p in paths]}
+
+
+@router.post("/assets/open-folder")
+async def open_assets_folder(req: LocalFilesReq):
+    """Stage the ordered slice files into a clean dedicated folder and open it in Windows Explorer (ready for Ctrl+A drag)."""
+    if sys.platform != "win32":
+        raise HTTPException(400, "打开本地文件夹仅支持本机 Windows，请改用「一键打包下载 ZIP」")
+    paths = _resolve_safe_media_files(req.urls)
+    if not paths:
+        raise HTTPException(404, "未找到本地素材文件")
+
+    import hashlib
+    import shutil
+
+    def _stage_and_open(file_paths: list[Path]) -> str:
+        if len(file_paths) == 1:
+            subprocess.Popen(
+                ["explorer.exe", f"/select,{str(file_paths[0])}"],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return str(file_paths[0].parent)
+
+        sig = hashlib.md5("|".join(str(p) for p in file_paths).encode("utf-8")).hexdigest()[:8]
+        stage_dir = EXPORTS_DIR / f"slices_{sig}"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        # Keep only the exact ordered 01..N slices inside this folder so Ctrl+A selects ONLY these files in order
+        for old in stage_dir.iterdir():
+            if old.is_file():
+                old.unlink(missing_ok=True)
+        for idx, p in enumerate(file_paths, start=1):
+            ext = p.suffix or ".png"
+            dst = stage_dir / f"{idx:02d}_panel{ext}"
+            shutil.copy2(p, dst)
+        subprocess.Popen(
+            ["explorer.exe", str(stage_dir)],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return str(stage_dir)
+
+    try:
+        folder = await asyncio.to_thread(_stage_and_open, paths)
+    except Exception as exc:
+        raise HTTPException(500, f"打开本地文件夹失败：{exc}") from exc
+
+    return {"ok": True, "count": len(paths), "folder": folder}
 
 
 @router.delete("/assets/{asset_id}")

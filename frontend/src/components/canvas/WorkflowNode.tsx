@@ -460,26 +460,56 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
                     }`}
             </div>
           )}
-          {data.exportZipUrl && (
-            <div className="flex gap-1.5">
-              <a
-                href={data.exportZipUrl}
-                download
-                onClick={(e) => e.stopPropagation()}
-                className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-fuchsia-600 py-1.5 text-[12px] font-semibold text-white hover:bg-fuchsia-700"
-              >
-                打包下载 {data.slices?.length || ''} 张图
-              </a>
-              {data.fullImageUrl && (
-                <a
-                  href={data.fullImageUrl}
-                  download
-                  onClick={(e) => e.stopPropagation()}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] font-medium text-slate-600 hover:bg-slate-50"
+          {data.slices && data.slices.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    try {
+                      const r = await api.copyFilesToClipboard(data.slices!.map((s) => s.url));
+                      pushToast(
+                        `已将 ${r.count} 张切片复制到系统剪贴板，去 X 发帖框按 Ctrl+V 试试！`,
+                        'success',
+                      );
+                    } catch (err: any) {
+                      pushToast(`复制失败：${err?.message}`, 'error');
+                    }
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-fuchsia-600 py-1.5 text-[11.5px] font-semibold text-white hover:bg-fuchsia-700"
+                  title="把全部切片文件直接写入 Windows 剪贴板，去 X 或微信按 Ctrl+V 粘贴"
                 >
-                  Full原图
-                </a>
-              )}
+                  <ClipboardPaste className="h-3.5 w-3.5" /> 复制{data.slices.length}张图
+                </button>
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    try {
+                      await api.openAssetsFolder(data.slices!.map((s) => s.url));
+                      pushToast('已打开专属切片文件夹，直接 Ctrl+A 拖进 X 发帖框即可', 'info');
+                    } catch (err: any) {
+                      pushToast(`打开文件夹失败：${err?.message}`, 'error');
+                    }
+                  }}
+                  className="rounded-lg border border-fuchsia-200 bg-fuchsia-50 px-2 py-1.5 text-[11.5px] font-semibold text-fuchsia-700 hover:bg-fuchsia-100"
+                  title="在资源管理器打开只含这几张有序切片的文件夹，免解压直接拖进 X"
+                >
+                  打开目录
+                </button>
+                {data.exportZipUrl && (
+                  <a
+                    href={data.exportZipUrl}
+                    download
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11.5px] font-medium text-slate-600 hover:bg-slate-50"
+                    title="下载全套图 + Full 原图 ZIP 包"
+                  >
+                    ZIP
+                  </a>
+                )}
+              </div>
             </div>
           )}
         </div>

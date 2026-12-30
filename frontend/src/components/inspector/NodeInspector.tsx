@@ -1117,41 +1117,87 @@ export function NodeInspector() {
                     className="w-full rounded-xl border border-slate-200 bg-white object-contain"
                   />
                 )}
-                <div className="flex gap-2">
-                  {data.exportZipUrl && (
-                    <a
-                      href={data.exportZipUrl}
-                      download
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-fuchsia-600 py-2 text-[12.5px] font-semibold text-white hover:bg-fuchsia-700"
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const r = await api.copyFilesToClipboard(data.slices!.map((s) => s.url));
+                        pushToast(
+                          `已复制 ${r.count} 张有序切片到 Windows 剪贴板！切去 X 发帖框按 Ctrl+V 即可`,
+                          'success',
+                        );
+                      } catch (err: any) {
+                        pushToast(`复制失败：${err?.message}`, 'error');
+                      }
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-fuchsia-600 py-2 text-[12.5px] font-semibold text-white shadow-xs hover:bg-fuchsia-700"
+                  >
+                    <ClipboardPaste className="h-4 w-4" /> 一键复制全部 {data.slices.length} 张切片（去 X 按 Ctrl+V）
+                  </button>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.openAssetsFolder(data.slices!.map((s) => s.url));
+                          pushToast('已打开专属切片目录（仅含 01~05，直接 Ctrl+A 拖进 X）', 'info');
+                        } catch (err: any) {
+                          pushToast(`打开失败：${err?.message}`, 'error');
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-fuchsia-200 bg-white py-1.5 text-[12px] font-semibold text-fuchsia-700 hover:bg-fuchsia-50"
+                      title="弹出只包含这组有序切片的干净文件夹，免解压直接 Ctrl+A 拖进 X"
                     >
-                      <Download className="h-4 w-4" /> 一键打包下载全套图 (ZIP)
-                    </a>
-                  )}
-                  {data.fullImageUrl && (
-                    <a
-                      href={data.fullImageUrl}
-                      download
-                      className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Full原图
-                    </a>
-                  )}
+                      <FolderOpen className="h-3.5 w-3.5" /> 打开目录
+                    </button>
+                    {data.exportZipUrl && (
+                      <a
+                        href={data.exportZipUrl}
+                        download
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3.5 w-3.5" /> ZIP包
+                      </a>
+                    )}
+                    {data.fullImageUrl && (
+                      <a
+                        href={data.fullImageUrl}
+                        download
+                        className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Full原图
+                      </a>
+                    )}
+                  </div>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {data.slices.map((sl) => (
-                    <a
-                      key={sl.index}
-                      href={sl.url}
-                      download={sl.filename}
-                      title={`点击下载第 ${sl.index} 张 (${sl.width}×${sl.height})`}
-                      className="group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-950"
-                    >
-                      <img src={sl.url} alt={`切片 ${sl.index}`} className="h-20 w-full object-cover" />
-                      <span className="absolute bottom-0.5 right-0.5 rounded bg-slate-900/75 px-1 text-[10px] font-bold text-white">
-                        {String(sl.index).padStart(2, '0')}
-                      </span>
-                    </a>
-                  ))}
+                <div className="space-y-1">
+                  <div className="text-[11px] text-slate-400">
+                    点击下方任意单图可单独复制到剪贴板（右键另存为下载单张）：
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {data.slices.map((sl) => (
+                      <button
+                        key={sl.index}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await api.copyFilesToClipboard([sl.url]);
+                            pushToast(`已复制第 ${sl.index} 张切片到剪贴板，可按 Ctrl+V 粘贴`, 'success');
+                          } catch (err: any) {
+                            pushToast(`复制失败：${err?.message}`, 'error');
+                          }
+                        }}
+                        title={`点击复制第 ${sl.index} 张 (${sl.width}×${sl.height}) 到剪贴板`}
+                        className="group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-950 transition hover:border-fuchsia-400"
+                      >
+                        <img src={sl.url} alt={`切片 ${sl.index}`} className="h-20 w-full object-cover" />
+                        <span className="absolute bottom-0.5 right-0.5 rounded bg-slate-900/75 px-1 text-[10px] font-bold text-white">
+                          {String(sl.index).padStart(2, '0')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
