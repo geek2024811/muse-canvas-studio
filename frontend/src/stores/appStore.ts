@@ -603,6 +603,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const exportId = `exp_remake_${ts}`;
 
     if (route === 'route1_edit') {
+      const chainTail = Boolean(splitNode.data.chainTailFrames);
       const vidIds: string[] = [];
       shots.forEach((shot, i) => {
         const vidId = `vid_edit_${ts}_${shot.index}`;
@@ -632,6 +633,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (charNode) {
           newEdges.push({ id: `e_ch_${vidId}`, source: charNode.id, target: vidId, type: 'default' });
         }
+        // Optional tail-frame continuity chaining: Shot N -> Shot N+1
+        if (chainTail && i > 0) {
+          newEdges.push({ id: `e_tail_${vidIds[i - 1]}_${vidId}`, source: vidIds[i - 1], target: vidId, type: 'default' });
+        }
         newEdges.push({ id: `e_ex_${vidId}`, source: vidId, target: exportId, type: 'default' });
       });
 
@@ -647,6 +652,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           stitchMode: 'concat_normalize',
           trimToSourceDuration: true,
           restoreOriginalAudio: true,
+          seamBlendSec: 0.15,
           status: 'idle',
         },
       });
@@ -732,6 +738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           stitchMode: 'concat_normalize',
           trimToSourceDuration: true,
           restoreOriginalAudio: true,
+          seamBlendSec: 0.15,
           status: 'idle',
         },
       });

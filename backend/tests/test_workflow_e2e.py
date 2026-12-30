@@ -289,6 +289,7 @@ def test_viral_remake_split_and_audio_restore(monkeypatch, tmp_path):
                         "stitchMode": "concat_normalize",
                         "trimToSourceDuration": True,
                         "restoreOriginalAudio": True,
+                        "seamBlendSec": 0.15,
                     },
                 },
             ],

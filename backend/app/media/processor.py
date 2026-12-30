@@ -227,6 +227,23 @@ def extract_video_thumbnail(video_path: Path, at_sec: float = 0.2) -> tuple[str,
     return None
 
 
+def extract_video_tail_frame(video_path: Path) -> tuple[str, Path, int] | None:
+    """Extract the final crisp frame (~0.12s before end) from a generated clip to anchor the next shot's continuity."""
+    ensure_dirs()
+    dur_ms = probe_video_duration_ms(video_path)
+    seek_sec = max(0.0, (dur_ms / 1000.0) - 0.12)
+    fname = f"tail_{uuid.uuid4().hex[:8]}.jpg"
+    out_path = ASSETS_DIR / fname
+    code, _ = _run_ffmpeg_sync(
+        ["-ss", f"{seek_sec:.3f}", "-i", str(video_path), "-frames:v", "1", "-q:v", "2", str(out_path)],
+        capture_stderr=False,
+    )
+    if code == 0 and out_path.is_file() and out_path.stat().st_size > 512:
+        return fname, out_path, out_path.stat().st_size
+    out_path.unlink(missing_ok=True)
+    return None
+
+
 def extract_audio_track(video_path: Path) -> tuple[str, Path, int] | None:
     """Extract full audio track from source video as AAC/M4A for later BGM/original voice restoration."""
     ensure_dirs()
@@ -589,8 +606,9 @@ async def stitch_videos_ffmpeg(
     aspect_ratio: str = "9:16",
     trim_durations_ms: Sequence[int | None] | None = None,
     replace_audio_path: Path | None = None,
+    seam_blend_sec: float = 0.0,
 ) -> tuple[str, Path, int]:
-    """Normalize resolution/fps/audio, optionally beat-trim to sourceDurationMs, concat, and optionally restore BGM."""
+    """Normalize resolution/fps/audio, frame-accurate beat-trim, optional subtle xfade seam blending, and restore BGM."""
     ensure_dirs()
     valid: list[tuple[Path, int | None]] = []
     for idx, p in enumerate(video_paths):
@@ -609,33 +627,76 @@ async def stitch_videos_ffmpeg(
     filename = f"export_stitched_{uuid.uuid4().hex[:8]}.mp4"
     out_path = EXPORTS_DIR / filename
     use_external_audio = bool(replace_audio_path and replace_audio_path.is_file())
+    blend = max(0.0, min(0.4, float(seam_blend_sec or 0.0)))
+
+    # Probe actual durations of all input clips for exact xfade offset math & beat-sync safety
+    actual_secs: list[float] = []
+    for p, _ in valid:
+        dms = await asyncio.to_thread(probe_video_duration_ms, p)
+        actual_secs.append(max(0.5, dms / 1000.0))
+
+    # Determine per-clip effective target duration (honoring trim_ms when requested)
+    target_secs: list[float] = []
+    for idx, (_, trim_ms) in enumerate(valid):
+        if trim_ms and trim_ms >= 500:
+            target_secs.append(min(actual_secs[idx], trim_ms / 1000.0))
+        else:
+            target_secs.append(actual_secs[idx])
+
+    # Determine whether xfade seam blending can run safely across all seams
+    use_xfade = blend >= 0.05 and len(valid) > 1 and all(s > blend + 0.35 for s in target_secs)
 
     input_args: list[str] = []
     v_filters: list[str] = []
     a_filters: list[str] = []
     concat_in_av: list[str] = []
     concat_in_v: list[str] = []
+    clip_durs_for_xfade: list[float] = []
 
-    for idx, (p, trim_ms) in enumerate(valid):
-        if trim_ms and trim_ms >= 500:
-            input_args.extend(["-t", f"{trim_ms / 1000.0:.3f}"])
+    for idx, (p, _trim_ms) in enumerate(valid):
         input_args.extend(["-i", str(p)])
+        # If using xfade and not the last clip, keep an extra `blend` tail if source clip allows it,
+        # so total stitched length stays strictly synced with original audio!
+        if use_xfade and idx < len(valid) - 1:
+            clip_dur = min(actual_secs[idx], target_secs[idx] + blend)
+        else:
+            clip_dur = target_secs[idx]
+        clip_durs_for_xfade.append(clip_dur)
+
         v_filters.append(
-            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"[{idx}:v]trim=duration={clip_dur:.3f},setpts=PTS-STARTPTS,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{idx}]"
         )
-        # Gentle 0.06s fade in at seams to prevent audio click pops
-        a_filters.append(f"[{idx}:a]aresample=48000,afade=t=in:st=0:d=0.06[a{idx}]")
+        a_filters.append(
+            f"[{idx}:a]atrim=duration={clip_dur:.3f},asetpts=PTS-STARTPTS,"
+            f"aresample=48000,afade=t=in:st=0:d=0.05[a{idx}]"
+        )
         concat_in_av.append(f"[v{idx}][a{idx}]")
         concat_in_v.append(f"[v{idx}]")
 
+    def _build_video_join_chain() -> tuple[str, str]:
+        if len(valid) == 1:
+            return ";".join(v_filters), "[v0]"
+        if not use_xfade:
+            return ";".join(v_filters) + f";{''.join(concat_in_v)}concat=n={len(valid)}:v=1:a=0[vout]", "[vout]"
+        chain = list(v_filters)
+        prev_label = "[v0]"
+        cum_dur = clip_durs_for_xfade[0]
+        for i in range(1, len(valid)):
+            cur_fade = min(blend, max(0.05, cum_dur - 0.2), max(0.05, clip_durs_for_xfade[i] - 0.2))
+            offset = max(0.1, cum_dur - cur_fade)
+            out_label = "[vout]" if i == len(valid) - 1 else f"[vx{i}]"
+            chain.append(
+                f"{prev_label}[v{i}]xfade=transition=fade:duration={cur_fade:.3f}:offset={offset:.3f}{out_label}"
+            )
+            prev_label = out_label
+            cum_dur = offset + clip_durs_for_xfade[i]
+        return ";".join(chain), "[vout]"
+
     if use_external_audio:
-        # Concatenate video-only, then mux original extracted viral BGM / voice track cleanly
         audio_in_idx = len(valid)
-        fc = ";".join(v_filters) + (
-            f";{''.join(concat_in_v)}concat=n={len(valid)}:v=1:a=0[vout]" if len(valid) > 1 else ""
-        )
-        v_map = "[vout]" if len(valid) > 1 else "[v0]"
+        fc, v_map = _build_video_join_chain()
         args_bgm = [
             *input_args,
             "-i", str(replace_audio_path),
@@ -658,9 +719,11 @@ async def stitch_videos_ffmpeg(
             return filename, out_path, out_path.stat().st_size
 
     if len(valid) == 1:
+        trim_d = target_secs[0]
         args = [
             *input_args,
-            "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
+            "-vf", f"trim=duration={trim_d:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
+            "-af", f"atrim=duration={trim_d:.3f},asetpts=PTS-STARTPTS,aresample=48000",
             "-c:v", "libx264",
             "-preset", "fast",
             "-crf", "20",
@@ -674,7 +737,7 @@ async def stitch_videos_ffmpeg(
         if code != 0:
             args_no_a = [
                 *input_args,
-                "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
+                "-vf", f"trim=duration={trim_d:.3f},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-movflags", "+faststart", "-an",
                 str(out_path),
             ]
@@ -683,7 +746,19 @@ async def stitch_videos_ffmpeg(
             raise RuntimeError(f"FFmpeg 导出单段视频失败: {err}")
         return filename, out_path, out_path.stat().st_size
 
-    fc_av = ";".join(v_filters + a_filters) + f";{''.join(concat_in_av)}concat=n={len(valid)}:v=1:a=1[vout][aout]"
+    # Multi-clip with native audio (or xfade video + concat audio)
+    if use_xfade:
+        v_fc, v_map = _build_video_join_chain()
+        a_chain = list(a_filters)
+        prev_a = "[a0]"
+        for i in range(1, len(valid)):
+            out_a = "[aout]" if i == len(valid) - 1 else f"[ax{i}]"
+            a_chain.append(f"{prev_a}[a{i}]acrossfade=d={blend:.3f}:c1=tri:c2=tri{out_a}")
+            prev_a = out_a
+        fc_av = v_fc + ";" + ";".join(a_chain)
+    else:
+        fc_av = ";".join(v_filters + a_filters) + f";{''.join(concat_in_av)}concat=n={len(valid)}:v=1:a=1[vout][aout]"
+
     args_av = [
         *input_args,
         "-filter_complex", fc_av,
@@ -701,11 +776,11 @@ async def stitch_videos_ffmpeg(
     ]
     code, err = await asyncio.to_thread(_run_ffmpeg_sync, args_av, False)
     if code != 0:
-        fc_v = ";".join(v_filters) + f";{''.join(concat_in_v)}concat=n={len(valid)}:v=1:a=0[vout]"
+        v_fc, v_map = _build_video_join_chain()
         args_v = [
             *input_args,
-            "-filter_complex", fc_v,
-            "-map", "[vout]",
+            "-filter_complex", v_fc,
+            "-map", v_map,
             "-c:v", "libx264",
             "-preset", "fast",
             "-crf", "20",

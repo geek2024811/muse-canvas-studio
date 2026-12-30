@@ -63,10 +63,13 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   segmentSeconds?: number;
   sceneThreshold?: number;
   stripAudio?: boolean;
+  chainTailFrames?: boolean; // when expanding split shots, chain shot N tail frame -> shot N+1 for smooth continuity
   stripRefAudio?: boolean;
   segmentIndex?: number;
   trimToSourceDuration?: boolean;
   restoreOriginalAudio?: boolean;
+  seamBlendSec?: number;   // subtle xfade transition duration at seams (e.g. 0, 0.15, 0.25)
+  tailFrameUrl?: string;
   shots?: VideoShotItem[];
   extractedAudioUrl?: string;
   detectedAspectRatio?: string;

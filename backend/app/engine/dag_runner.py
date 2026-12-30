@@ -12,6 +12,7 @@ from ..db import database as db
 from ..media.processor import (
     create_export_zip,
     extract_audio_track,
+    extract_video_tail_frame,
     file_to_data_url,
     generate_mock_image,
     generate_mock_video,
@@ -403,6 +404,7 @@ class WorkflowOrchestrator:
         video_durations_ms: list[int | None] = []
         audio_paths: list[Path] = []
         extracted_audio_paths: list[Path] = []
+        tail_frame_paths: list[Path] = []
         shots: list[dict[str, Any]] = []
         video_aspect_ratios: list[str] = []
         image_aspect_ratios: list[str] = []
@@ -428,6 +430,8 @@ class WorkflowOrchestrator:
                 audio_paths.append(Path(out["audio_path"]))
             if out.get("extracted_audio_path"):
                 extracted_audio_paths.append(Path(out["extracted_audio_path"]))
+            if out.get("tail_frame_path"):
+                tail_frame_paths.append(Path(out["tail_frame_path"]))
             if out.get("shots"):
                 shots.extend(out["shots"])
             det_ar = out.get("detected_aspect_ratio")
@@ -453,6 +457,7 @@ class WorkflowOrchestrator:
             "video_durations_ms": video_durations_ms,
             "audio_paths": audio_paths,
             "extracted_audio_paths": extracted_audio_paths,
+            "tail_frame_paths": tail_frame_paths,
             "shots": shots,
             "detected_aspect_ratio": detected_aspect,
         }
@@ -564,9 +569,11 @@ class WorkflowOrchestrator:
             det_ar = data.get("detectedAspectRatio")
             if not det_ar and data.get("aspectRatio") and data.get("aspectRatio") != "auto":
                 det_ar = data.get("aspectRatio")
+            tail_p = resolve_local_media_path(data.get("tailFrameUrl"))
             return {
                 "video_url": data.get("outputVideoUrl"),
                 "video_path": str(vid_p),
+                "tail_frame_path": str(tail_p) if tail_p else None,
                 "text": data.get("prompt") or "",
                 "source_duration_ms": src_dur_ms,
                 "detected_aspect_ratio": det_ar or upstream.get("detected_aspect_ratio"),
@@ -1297,9 +1304,13 @@ class WorkflowOrchestrator:
                             clip_seconds=2.5,
                         )
                         asset = await db.create_asset("video", fname, str(fpath), fsize, ctx.project_id, nid)
+                        tail_info = await asyncio.to_thread(extract_video_tail_frame, fpath)
+                        tail_path_str = str(tail_info[1]) if tail_info else None
+                        tail_url = f"/media/assets/{tail_info[0]}" if tail_info else None
                         out = {
                             "video_url": asset["url"],
                             "video_path": str(fpath),
+                            "tail_frame_path": tail_path_str,
                             "text": prompt,
                             "source_duration_ms": source_duration_ms,
                             "detected_aspect_ratio": aspect,
@@ -1318,6 +1329,7 @@ class WorkflowOrchestrator:
                                 "source_duration_ms": source_duration_ms,
                                 "detected_aspect_ratio": aspect,
                                 "resolved_duration": duration,
+                                **({"tail_frame_url": tail_url} if tail_url else {}),
                                 **({"resolved_prompt": resolved_vid_prompt} if resolved_vid_prompt else {}),
                             },
                         )
@@ -1342,7 +1354,38 @@ class WorkflowOrchestrator:
                         await self._emit_node(ctx, node, "cancelled")
                         return nid
 
-                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:6]]
+                    ref_imgs_ordered: list[Path] = list(upstream["image_paths"][:5])
+                    # Tail-frame continuity chaining: if an upstream generated video node is wired in,
+                    # attach its final crisp frame as the next reference image (@Image2) for seamless shot-to-shot continuity!
+                    tail_chained = False
+                    if upstream.get("tail_frame_paths"):
+                        prev_tail = upstream["tail_frame_paths"][-1]
+                        if prev_tail.is_file() and prev_tail not in ref_imgs_ordered:
+                            ref_imgs_ordered.append(prev_tail)
+                            tail_chained = True
+                    elif upstream["video_paths"] and not upstream["shots"]:
+                        # Fallback if upstream video node was reused without cached tail_frame_path
+                        for pid in parent_ids:
+                            p_node = next((gn for gn in ctx.graph.get("nodes") or [] if gn["id"] == pid), None)
+                            if p_node and (p_node.get("data") or {}).get("kind") == "video":
+                                pv = (ctx.node_outputs.get(pid) or {}).get("video_path")
+                                if pv and Path(pv).is_file():
+                                    tf = await asyncio.to_thread(extract_video_tail_frame, Path(pv))
+                                    if tf:
+                                        ref_imgs_ordered.append(tf[1])
+                                        tail_chained = True
+                                        break
+                    ref_data_urls = [file_to_data_url(p) for p in ref_imgs_ordered[:6]]
+                    effective_prompt = prompt
+                    if tail_chained and len(ref_imgs_ordered) >= 2:
+                        tail_idx = len(ref_imgs_ordered)
+                        effective_prompt = (
+                            f"{prompt} 请在首帧自然延续 @Image{tail_idx}（上一段视频的结尾画面）中的人物肤色、光影色调与镜头衔接，避免切段跳变。"
+                        )
+                    elif tail_chained and len(ref_imgs_ordered) == 1 and not ref_vid_path:
+                        effective_prompt = (
+                            f"以 @Image1（上一段视频的结尾尾帧）作为起始首帧无缝衔接继续动作：{prompt}"
+                        )
                     ref_video_data_urls: list[str] | None = None
                     if ref_vid_path and ref_vid_path.is_file():
                         ref_video_data_urls = [
@@ -1418,7 +1461,7 @@ class WorkflowOrchestrator:
                             )
 
                     fname, fpath, fsize, acc_id = await muse_client.generate_video_async(
-                        prompt=prompt,
+                        prompt=effective_prompt,
                         duration=duration,
                         aspect_ratio=aspect,
                         video_mode=effective_video_mode,
@@ -1431,10 +1474,14 @@ class WorkflowOrchestrator:
                         on_poll=on_video_poll,
                     )
                     asset = await db.create_asset("video", fname, str(fpath), fsize, ctx.project_id, nid)
+                    tail_info = await asyncio.to_thread(extract_video_tail_frame, fpath)
+                    tail_path_str = str(tail_info[1]) if tail_info else None
+                    tail_url = f"/media/assets/{tail_info[0]}" if tail_info else None
                     acc_name = account_labels.get(acc_id or "", acc_id or "Muse 账号池")
                     out = {
                         "video_url": asset["url"],
                         "video_path": str(fpath),
+                        "tail_frame_path": tail_path_str,
                         "text": prompt,
                         "source_duration_ms": source_duration_ms,
                         "detected_aspect_ratio": aspect,
@@ -1454,6 +1501,7 @@ class WorkflowOrchestrator:
                             "source_duration_ms": source_duration_ms,
                             "detected_aspect_ratio": aspect,
                             "resolved_duration": duration,
+                            **({"tail_frame_url": tail_url} if tail_url else {}),
                             **({"resolved_prompt": resolved_vid_prompt} if resolved_vid_prompt else {}),
                         },
                     )
@@ -1577,6 +1625,7 @@ body{{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f8fafc
                         aspect_ratio=export_ratio,
                         trim_durations_ms=trim_ms,
                         replace_audio_path=restore_audio_path,
+                        seam_blend_sec=float(data.get("seamBlendSec") or 0.0),
                     )
                     stitched_asset = await db.create_asset(
                         "export", stitched_name, str(stitched_path), stitched_size, ctx.project_id, nid

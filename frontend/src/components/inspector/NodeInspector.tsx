@@ -536,6 +536,15 @@ export function NodeInspector() {
               />
               <span>输出静音参考片段（防串音，同时保留原声轨供导出回填）</span>
             </label>
+            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-teal-800">
+              <input
+                type="checkbox"
+                checked={Boolean(data.chainTailFrames)}
+                onChange={(e) => updateNodeData(node.id, { chainTailFrames: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-teal-600"
+              />
+              <span>展开时启用「尾帧接力」（上一段尾帧作为下一段衔接锚点，画面更连贯但需顺序生成）</span>
+            </label>
 
             {data.shots && data.shots.length > 0 && (
               <div className="space-y-2 border-t border-teal-100 pt-3">
@@ -1027,6 +1036,20 @@ export function NodeInspector() {
                 />
                 <span>回填原爆款音频 / BGM 音轨</span>
               </label>
+              <div className="pt-1">
+                <label className="mb-1 block text-[12.5px] font-semibold text-slate-600">
+                  分段接缝平滑过渡（消除切段微跳变）
+                </label>
+                <select
+                  value={String(data.seamBlendSec ?? 0.15)}
+                  onChange={(e) => updateNodeData(node.id, { seamBlendSec: Number(e.target.value) })}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px] outline-none focus:border-emerald-400"
+                >
+                  <option value="0">直接卡拍硬切（0s）</option>
+                  <option value="0.15">0.15s 轻柔微溶合（推荐 · 保持原声节奏）</option>
+                  <option value="0.25">0.25s 平滑过渡</option>
+                </select>
+              </div>
             </div>
             {data.exportVideoUrl && (
               <div className="space-y-2.5">
