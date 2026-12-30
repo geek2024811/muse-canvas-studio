@@ -42,11 +42,56 @@ export interface VideoShotItem {
   keyframe_url?: string | null;
 }
 
+export type AssetCategory = 'character' | 'scene' | 'source_video' | 'export' | 'general';
+
+export interface NovelChapterMeta {
+  index: number;
+  title: string;
+  char_count: number;
+  preview?: string;
+}
+
+export interface ScriptShotItem {
+  index: number;
+  title: string;
+  duration: number;
+  camera?: string;
+  visual_prompt: string;
+  dialogue?: string;
+}
+
+export interface ScriptCharacterItem {
+  name: string;
+  visual: string;
+}
+
+export interface ScriptSceneItem {
+  name: string;
+  visual: string;
+}
+
 export interface WorkflowNodeData extends Record<string, unknown> {
   kind: NodeKind;
   title: string;
   prompt?: string;
   textContent?: string;
+  // Novel import & chapter selection (for 'text' node)
+  novelId?: string;
+  novelTitle?: string;
+  novelChapters?: NovelChapterMeta[];
+  selectedChapterIndex?: number;
+  // AI Screenwriter / Storyboard (for 'write' node)
+  writeMode?: 'script_storyboard' | 'free_write';
+  scriptShotCount?: number;
+  scriptShotDuration?: number;
+  visualStyle?: string;
+  episodeTitle?: string;
+  styleNote?: string;
+  scriptCharacters?: ScriptCharacterItem[];
+  scriptScenes?: ScriptSceneItem[];
+  scriptShots?: ScriptShotItem[];
+  // Asset semantic role (for 'asset' node: keeps @Image1=character, @Image2=scene)
+  assetCategory?: AssetCategory;
   model?: string;          // e.g. 'auto', 'muse-spark', 'muse-image-2.0', 'muse-video-2.0', or provider id
   accountId?: string;      // 'auto' or specific muse account id
   accountLabel?: string;
@@ -179,6 +224,8 @@ export interface AssetItem {
   id: string;
   project_id?: string | null;
   kind: 'image' | 'video' | 'audio' | 'export' | 'text';
+  category?: AssetCategory;
+  label?: string | null;
   filename: string;
   url: string;
   thumbnail_url?: string | null;

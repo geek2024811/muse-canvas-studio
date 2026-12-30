@@ -19,10 +19,17 @@ from ..db import database as db
 from ..engine.dag_runner import ORCHESTRATOR
 from ..engine.prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
 from ..media.link_importer import LinkImportError, import_media_from_url
+from ..media.novel_parser import (
+    decode_text_bytes,
+    extract_docx_text,
+    load_novel_chapter,
+    save_parsed_novel,
+)
 from ..media.processor import (
     extract_portrait_headshot,
     extract_video_thumbnail,
     file_to_data_url,
+    generate_mock_image,
     probe_media_metadata,
     resolve_local_media_path,
 )
@@ -481,6 +488,8 @@ async def upload_asset(
     file: UploadFile = File(...),
     project_id: str | None = Form(default=None),
     source_node_id: str | None = Form(default=None),
+    category: str | None = Form(default=None),
+    label: str | None = Form(default=None),
 ):
     ensure_dirs()
     orig_name = Path(file.filename or "upload.bin").name
@@ -515,9 +524,24 @@ async def upload_asset(
         project_id=project_id,
         source_node_id=source_node_id,
         thumbnail_path=thumb_name,
+        category=category,
+        label=label or Path(orig_name).stem[:60],
     )
     created.update(meta)
     return created
+
+
+class UpdateAssetReq(BaseModel):
+    category: str | None = None
+    label: str | None = None
+
+
+@router.patch("/assets/{asset_id}")
+async def patch_asset(asset_id: str, req: UpdateAssetReq):
+    updated = await db.update_asset(asset_id, category=req.category, label=req.label)
+    if not updated:
+        raise HTTPException(404, "未找到该素材")
+    return updated
 
 
 class ImportUrlReq(BaseModel):
@@ -551,6 +575,8 @@ async def import_asset_from_url(req: ImportUrlReq):
         project_id=req.project_id,
         source_node_id=req.source_node_id,
         thumbnail_path=thumb_name,
+        category="source_video" if kind == "video" else None,
+        label=(imported.get("title") or "").strip()[:60] or None,
     )
     created.update(meta)
     created["title"] = imported.get("title") or ""
@@ -603,6 +629,7 @@ async def enhance_asset_portrait_with_muse(asset_id: str, req: EnhancePortraitRe
         raise HTTPException(400, "仅支持对图片素材进行 AI 定妆精修")
 
     pool_cfg = await db.get_pool_settings()
+    base_label = (existing.get("label") or Path(existing["filename"]).stem)[:30]
     if pool_cfg.get("mode") == "mock":
         fname, out_path, size_bytes, meta = await asyncio.to_thread(extract_portrait_headshot, src_path)
         created = await db.create_asset(
@@ -612,6 +639,8 @@ async def enhance_asset_portrait_with_muse(asset_id: str, req: EnhancePortraitRe
             size_bytes=size_bytes,
             project_id=existing.get("project_id"),
             source_node_id=existing.get("source_node_id"),
+            category="character",
+            label=f"{base_label} · 定妆照",
         )
         created.update(meta)
         created["enhanced_by"] = "mock_crop"
@@ -647,9 +676,162 @@ async def enhance_asset_portrait_with_muse(asset_id: str, req: EnhancePortraitRe
         size_bytes=size_bytes,
         project_id=existing.get("project_id"),
         source_node_id=existing.get("source_node_id"),
+        category="character",
+        label=f"{base_label} · 定妆照",
     )
     created.update(meta)
     created["enhanced_by"] = f"muse-image-2.0 ({acc_id or 'auto'})"
+    return created
+
+
+class ThreeViewReq(BaseModel):
+    aspect_ratio: str = "16:9"
+    label: str | None = None
+    account_id: str | None = None
+
+
+@router.post("/assets/{asset_id}/generate-three-view")
+async def generate_asset_three_view(asset_id: str, req: ThreeViewReq):
+    """Use Muse Image 2.0 to turn a character photo into a standard Front/Side/Back 3-view character turnaround sheet."""
+    existing = await db.get_asset(asset_id)
+    if not existing or not existing.get("file_path"):
+        raise HTTPException(404, "未找到该素材文件")
+    src_path = Path(existing["file_path"])
+    if not src_path.is_file():
+        raise HTTPException(404, "素材文件已不存在")
+    if existing.get("kind") != "image":
+        raise HTTPException(400, "仅支持基于图片生成人物三视图")
+
+    base_label = (req.label or existing.get("label") or Path(existing["filename"]).stem)[:28]
+    pool_cfg = await db.get_pool_settings()
+    if pool_cfg.get("mode") == "mock":
+        fname, out_path, size_bytes = await asyncio.to_thread(
+            generate_mock_image,
+            f"{base_label} 标准三视图（正面 / 侧面 / 背面）",
+            0,
+            req.aspect_ratio or "16:9",
+        )
+        meta = await asyncio.to_thread(probe_media_metadata, out_path, "image")
+        created = await db.create_asset(
+            kind="image",
+            filename=fname,
+            file_path=str(out_path),
+            size_bytes=size_bytes,
+            project_id=existing.get("project_id"),
+            source_node_id=existing.get("source_node_id"),
+            category="character",
+            label=f"{base_label} · 三视图",
+        )
+        created.update(meta)
+        created["enhanced_by"] = "mock_3view"
+        return created
+
+    client = Muse2ApiClient(
+        pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
+        pool_cfg.get("muse2api_api_key", ""),
+    )
+    ref_url = file_to_data_url(src_path, max_bytes=2_500_000)
+    prompt = (
+        "基于 @Image1 中的人物，生成一张专业电影级角色设定标准三视图（角色参考表）："
+        "在干净统一的纯浅灰棚拍无杂物背景上，横向并排完整展示同一位人物的【正面全身站姿】【正侧面全身站姿】【背面全身站姿】三个标准视角。"
+        "严格保持 @Image1 的真实五官脸型、发型发色、身材比例、服装款式配色与鞋履细节在三个视角下 100% 高度统一一致；"
+        "自然均匀柔和影棚打光，头顶脚底完整不裁切，无文字、无标注、无水印、无外框。"
+    )
+    try:
+        fname, out_path, size_bytes, acc_id = await client.generate_image_async(
+            prompt=prompt,
+            aspect_ratio=req.aspect_ratio or "16:9",
+            ref_data_urls=[ref_url],
+            model="muse-image-2.0",
+            account_id=req.account_id,
+        )
+    except Muse2ApiError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+    meta = await asyncio.to_thread(probe_media_metadata, out_path, "image")
+    created = await db.create_asset(
+        kind="image",
+        filename=fname,
+        file_path=str(out_path),
+        size_bytes=size_bytes,
+        project_id=existing.get("project_id"),
+        source_node_id=existing.get("source_node_id"),
+        category="character",
+        label=f"{base_label} · 三视图",
+    )
+    created.update(meta)
+    created["enhanced_by"] = f"muse-image-2.0 ({acc_id or 'auto'})"
+    return created
+
+
+class GenerateSceneReq(BaseModel):
+    prompt: str
+    aspect_ratio: str = "9:16"
+    label: str | None = None
+    project_id: str | None = None
+    account_id: str | None = None
+
+
+@router.post("/assets/generate-scene")
+async def generate_scene_asset(req: GenerateSceneReq):
+    """Generate a clean character-free environment/scene anchor image with Muse Image 2.0 and store it in the Scene Library."""
+    desc = (req.prompt or "").strip()
+    if not desc:
+        raise HTTPException(400, "请输入场景画面描述")
+    clean_label = (req.label or desc[:24]).strip()
+    pool_cfg = await db.get_pool_settings()
+
+    if pool_cfg.get("mode") == "mock":
+        fname, out_path, size_bytes = await asyncio.to_thread(
+            generate_mock_image,
+            f"场景库 · {desc}",
+            1,
+            req.aspect_ratio or "9:16",
+        )
+        meta = await asyncio.to_thread(probe_media_metadata, out_path, "image")
+        created = await db.create_asset(
+            kind="image",
+            filename=fname,
+            file_path=str(out_path),
+            size_bytes=size_bytes,
+            project_id=req.project_id,
+            category="scene",
+            label=clean_label,
+        )
+        created.update(meta)
+        created["generated_by"] = "mock_scene"
+        return created
+
+    client = Muse2ApiClient(
+        pool_cfg.get("muse2api_base_url", "http://127.0.0.1:18610"),
+        pool_cfg.get("muse2api_api_key", ""),
+    )
+    full_prompt = (
+        f"电影级空镜场景设定概念图（纯环境底图，画面中严禁出现任何人物或路人）：{desc}。"
+        "构图稳定大气、透视准确、光影质感真实、细节丰富清晰，适合作为 AI 短剧视频固定背景参考图，无文字水印。"
+    )
+    try:
+        fname, out_path, size_bytes, acc_id = await client.generate_image_async(
+            prompt=full_prompt,
+            aspect_ratio=req.aspect_ratio or "9:16",
+            model="muse-image-2.0",
+            account_id=req.account_id,
+        )
+    except Muse2ApiError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+    meta = await asyncio.to_thread(probe_media_metadata, out_path, "image")
+    created = await db.create_asset(
+        kind="image",
+        filename=fname,
+        file_path=str(out_path),
+        size_bytes=size_bytes,
+        project_id=req.project_id,
+        category="scene",
+        label=clean_label,
+    )
+    created.update(meta)
+    created["generated_by"] = f"muse-image-2.0 ({acc_id or 'auto'})"
     return created
 
 
@@ -664,6 +846,7 @@ async def extract_asset_headshot(asset_id: str):
     if existing.get("kind") != "image":
         raise HTTPException(400, "仅支持对图片素材提取正脸特写")
 
+    base_label = (existing.get("label") or Path(existing["filename"]).stem)[:30]
     fname, out_path, size_bytes, meta = await asyncio.to_thread(extract_portrait_headshot, src_path)
     created = await db.create_asset(
         kind="image",
@@ -672,9 +855,62 @@ async def extract_asset_headshot(asset_id: str):
         size_bytes=size_bytes,
         project_id=existing.get("project_id"),
         source_node_id=existing.get("source_node_id"),
+        category="character",
+        label=f"{base_label} · 裁切定妆",
     )
     created.update(meta)
     return created
+
+
+# ---------------- Novels (Upload + Chapter Split) ----------------
+@router.post("/novels/parse")
+async def parse_novel_endpoint(
+    file: UploadFile | None = File(default=None),
+    raw_text: str | None = Form(default=None),
+    title: str | None = Form(default=None),
+):
+    text_body = ""
+    novel_title = (title or "").strip()
+    if file is not None:
+        raw_bytes = await file.read()
+        if len(raw_bytes) > 25 * 1024 * 1024:
+            raise HTTPException(400, "小说文档大小不能超过 25 MB")
+        orig_name = Path(file.filename or "novel.txt").name
+        ext = Path(orig_name).suffix.lower()
+        if not novel_title:
+            novel_title = Path(orig_name).stem
+        if ext == ".docx":
+            try:
+                text_body = await asyncio.to_thread(extract_docx_text, raw_bytes)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        elif ext in (".txt", ".md", ".markdown", ".text", ""):
+            text_body = await asyncio.to_thread(decode_text_bytes, raw_bytes)
+        else:
+            raise HTTPException(400, f"暂不支持 {ext} 格式，请上传 .txt / .md / .docx 小说文件")
+    elif raw_text:
+        text_body = raw_text
+        if not novel_title:
+            novel_title = "粘贴小说文稿"
+    else:
+        raise HTTPException(400, "请上传小说文件（.txt/.md/.docx）或粘贴小说正文")
+
+    try:
+        return await asyncio.to_thread(save_parsed_novel, novel_title, text_body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/novels/{novel_id}/chapters/{chapter_index}")
+async def get_novel_chapter_endpoint(novel_id: str, chapter_index: int):
+    try:
+        return await asyncio.to_thread(load_novel_chapter, novel_id, chapter_index)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except IndexError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @router.delete("/assets/{asset_id}")

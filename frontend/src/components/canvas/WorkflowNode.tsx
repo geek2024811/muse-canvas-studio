@@ -79,6 +79,7 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
   const setPickModalNodeId = useAppStore((s) => s.setPickModalNodeId);
   const selectNode = useAppStore((s) => s.selectNode);
   const expandSplitShots = useAppStore((s) => s.expandSplitShots);
+  const expandScriptShots = useAppStore((s) => s.expandScriptShots);
   const updateNodeData = useAppStore((s) => s.updateNodeData);
   const currentProjectId = useAppStore((s) => s.currentProjectId);
   const refreshAssets = useAppStore((s) => s.refreshAssets);
@@ -215,16 +216,60 @@ export const WorkflowNode = memo(function WorkflowNode({ id, data, selected }: W
 
       {/* Body by node kind */}
       {data.kind === 'text' && (
-        <div className="line-clamp-4 whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-600">
-          {data.textContent || '点击右侧抽屉输入人设、分镜脚本或提示词...'}
+        <div className="space-y-2">
+          {data.novelTitle && (
+            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-[11.5px] font-semibold text-blue-700">
+              <span className="truncate">《{data.novelTitle}》</span>
+              <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10.5px]">
+                第 {data.selectedChapterIndex || 1} 章 / 共 {data.novelChapters?.length || 1} 章
+              </span>
+            </div>
+          )}
+          <div className="line-clamp-4 whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-600">
+            {data.textContent || '点击右侧抽屉输入剧本梗概，或直接上传整本小说 (.txt/.md/.docx) 自动选章...'}
+          </div>
         </div>
       )}
 
       {data.kind === 'write' && (
         <div className="space-y-2">
-          <div className="line-clamp-4 rounded-xl bg-slate-50/90 p-2.5 text-[13px] leading-[1.6] text-slate-600">
-            {data.outputText || data.prompt || '等待调用大模型扩写剧情与分镜...'}
-          </div>
+          {data.scriptShots && data.scriptShots.length > 0 ? (
+            <>
+              <div className="flex items-center justify-between gap-1.5 text-[12px] font-semibold text-violet-700">
+                <span className="truncate">《{data.episodeTitle || '改编分镜剧本'}》</span>
+                <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[11px]">
+                  共 {data.scriptShots.length} 镜
+                </span>
+              </div>
+              <div className="space-y-1 rounded-xl bg-slate-50/90 p-2 text-[11.5px] text-slate-600">
+                {data.scriptShots.slice(0, 3).map((sh) => (
+                  <div key={sh.index} className="truncate">
+                    <span className="font-semibold text-violet-600">镜{sh.index}</span> ({sh.duration}s) ·{' '}
+                    {sh.title}
+                  </div>
+                ))}
+                {data.scriptShots.length > 3 && (
+                  <div className="text-[11px] text-slate-400">
+                    ... 另有 {data.scriptShots.length - 3} 个镜头（点右侧可逐镜微调）
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  expandScriptShots(id);
+                }}
+                className="w-full rounded-lg bg-violet-600 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-violet-700"
+              >
+                一键展开 {data.scriptShots.length} 镜到画布
+              </button>
+            </>
+          ) : (
+            <div className="line-clamp-4 rounded-xl bg-slate-50/90 p-2.5 text-[13px] leading-[1.6] text-slate-600">
+              {data.outputText || data.prompt || '点击「运行此路」用小米 V2.6 将小说章节润色成结构化分镜剧本...'}
+            </div>
+          )}
           {isActive && data.statusMessage && (
             <div className="rounded-lg bg-[#EFF6FF] px-3 py-2 text-[12px] text-blue-700">
               {data.statusMessage}

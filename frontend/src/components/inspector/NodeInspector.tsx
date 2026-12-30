@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   Crop,
   Download,
   ExternalLink,
   FolderOpen,
+  Layers,
   Link2,
   Loader2,
   Play,
@@ -48,6 +50,7 @@ export function NodeInspector() {
   const startWorkflowRun = useAppStore((s) => s.startWorkflowRun);
   const approvePick = useAppStore((s) => s.approvePick);
   const expandSplitShots = useAppStore((s) => s.expandSplitShots);
+  const expandScriptShots = useAppStore((s) => s.expandScriptShots);
   const currentProjectId = useAppStore((s) => s.currentProjectId);
   const poolConfig = useAppStore((s) => s.poolConfig);
   const assets = useAppStore((s) => s.assets);
@@ -55,15 +58,19 @@ export function NodeInspector() {
   const refreshAssets = useAppStore((s) => s.refreshAssets);
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const novelFileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [dropActive, setDropActive] = useState(false);
+  const [parsingNovel, setParsingNovel] = useState(false);
+  const [loadingChapter, setLoadingChapter] = useState(false);
   const [matchingPrompt, setMatchingPrompt] = useState(false);
   const [croppingFace, setCroppingFace] = useState(false);
   const [enhancingPortrait, setEnhancingPortrait] = useState(false);
+  const [generatingThreeView, setGeneratingThreeView] = useState(false);
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [importingLink, setImportingLink] = useState(false);
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
-  const [libraryFilter, setLibraryFilter] = useState<'image' | 'video' | 'all'>('image');
+  const [libraryFilter, setLibraryFilter] = useState<'character' | 'scene' | 'video' | 'all'>('character');
   const [presets, setPresets] = useState<PromptPreset[]>(() => loadPromptPresets());
   const [showAddPreset, setShowAddPreset] = useState(false);
   const [presetLabel, setPresetLabel] = useState('');
@@ -90,12 +97,25 @@ export function NodeInspector() {
   const handleUpload = async (file: File) => {
     setUploading(true);
     try {
-      const uploaded = await api.uploadAsset(file, currentProjectId || undefined, node.id);
+      const catHint =
+        data.assetCategory ||
+        (/(?:场景|背景|环境)/.test(data.title || '')
+          ? 'scene'
+          : /(?:人物|主角|角色|定妆|三视图)/.test(data.title || '')
+            ? 'character'
+            : undefined);
+      const uploaded = await api.uploadAsset(
+        file,
+        currentProjectId || undefined,
+        node.id,
+        catHint,
+      );
       updateNodeData(node.id, {
         previewUrl: uploaded.kind === 'image' ? uploaded.url : uploaded.thumbnail_url || undefined,
         outputVideoUrl: uploaded.kind === 'video' ? uploaded.url : undefined,
         audioUrl: uploaded.kind === 'audio' ? uploaded.url : undefined,
         assetId: uploaded.id,
+        assetCategory: uploaded.category || catHint,
         detectedAspectRatio: uploaded.aspect_ratio || undefined,
         totalDurationMs: uploaded.duration_ms || undefined,
         status: 'completed',
@@ -107,6 +127,48 @@ export function NodeInspector() {
       pushToast(`上传失败：${err?.message}`, 'error');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleNovelUpload = async (file?: File, rawText?: string) => {
+    setParsingNovel(true);
+    try {
+      const res = await api.parseNovel(
+        file ? { file } : { raw_text: rawText, title: data.title || '粘贴小说文稿' },
+      );
+      updateNodeData(node.id, {
+        novelId: res.novel_id,
+        novelTitle: res.title,
+        novelChapters: res.chapters,
+        selectedChapterIndex: res.first_chapter.index,
+        textContent: res.first_chapter.content,
+        status: 'completed',
+        statusMessage: `已切分《${res.title}》共 ${res.chapter_count} 章，当前选中：${res.first_chapter.title}`,
+      });
+      pushToast(`已导入《${res.title}》，共切分 ${res.chapter_count} 章`, 'success');
+    } catch (err: any) {
+      pushToast(`小说切章失败：${err?.message}`, 'error');
+    } finally {
+      setParsingNovel(false);
+    }
+  };
+
+  const handleSelectChapter = async (chIdx: number) => {
+    if (!data.novelId) return;
+    setLoadingChapter(true);
+    try {
+      const ch = await api.getNovelChapter(data.novelId, chIdx);
+      updateNodeData(node.id, {
+        selectedChapterIndex: ch.index,
+        textContent: ch.content,
+        status: 'completed',
+        statusMessage: `已切换至：${ch.title}（${ch.char_count} 字）`,
+      });
+      pushToast(`已载入「${ch.title}」`, 'info');
+    } catch (err: any) {
+      pushToast(`读取章节失败：${err?.message}`, 'error');
+    } finally {
+      setLoadingChapter(false);
     }
   };
 
@@ -198,19 +260,124 @@ export function NodeInspector() {
           />
         </div>
 
-        {/* Text node */}
+        {/* Text / Novel Chapter Selector node */}
         {data.kind === 'text' && (
-          <div>
-            <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">
-              脚本 / 人设与场景内容
-            </label>
-            <textarea
-              rows={7}
-              value={data.textContent || ''}
-              onChange={(e) => updateNodeData(node.id, { textContent: e.target.value })}
-              placeholder="输入创意脚本、人物设定、服装与镜头要求..."
-              className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
-            />
+          <div className="space-y-3">
+            <div className="space-y-2 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold text-blue-900">
+                  <BookOpen className="h-3.5 w-3.5 text-blue-600" /> 导入整本小说自动选章
+                </span>
+                {(data.textContent || '').length > 260 && !data.novelId && (
+                  <button
+                    type="button"
+                    disabled={parsingNovel}
+                    onClick={() => handleNovelUpload(undefined, data.textContent || '')}
+                    className="text-[11.5px] font-semibold text-blue-600 hover:underline disabled:opacity-50"
+                  >
+                    将下方文本切章
+                  </button>
+                )}
+              </div>
+              <input
+                ref={novelFileRef}
+                type="file"
+                accept=".txt,.md,.markdown,.docx"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleNovelUpload(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={parsingNovel}
+                onClick={() => novelFileRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) handleNovelUpload(f);
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-blue-300 bg-white py-2.5 text-[12.5px] font-semibold text-blue-700 transition hover:bg-blue-50 disabled:opacity-50"
+              >
+                {parsingNovel ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                {parsingNovel
+                  ? '正在解析小说目录...'
+                  : data.novelTitle
+                    ? `更换小说（当前：《${data.novelTitle}》）`
+                    : '上传或拖入小说文件 (.txt / .md / .docx)'}
+              </button>
+
+              {data.novelId && data.novelChapters && data.novelChapters.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-[12px] text-slate-600">
+                    <span className="font-semibold">选择要改编的章节（共 {data.novelChapters.length} 章）</span>
+                    {loadingChapter && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
+                  </div>
+                  <select
+                    value={data.selectedChapterIndex || 1}
+                    disabled={loadingChapter}
+                    onChange={(e) => handleSelectChapter(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-medium text-slate-800 outline-none focus:border-blue-400"
+                  >
+                    {data.novelChapters.map((ch) => (
+                      <option key={ch.index} value={ch.index}>
+                        {ch.title}（{ch.char_count} 字）
+                      </option>
+                    ))}
+                  </select>
+                  {data.novelChapters.length > 1 && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={loadingChapter || (data.selectedChapterIndex || 1) <= 1}
+                        onClick={() => handleSelectChapter((data.selectedChapterIndex || 1) - 1)}
+                        className="rounded-lg border border-slate-200 bg-white py-1 text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        ← 上一章
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          loadingChapter ||
+                          (data.selectedChapterIndex || 1) >= data.novelChapters.length
+                        }
+                        onClick={() => handleSelectChapter((data.selectedChapterIndex || 1) + 1)}
+                        className="rounded-lg border border-slate-200 bg-white py-1 text-[12px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        下一章 →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="block text-[13px] font-semibold text-slate-600">
+                  {data.novelTitle ? '本章正文内容（可微调后喂给下游 AI 编剧）' : '脚本 / 章节正文 / 人设梗概'}
+                </label>
+                <span className="text-[11.5px] text-slate-400">{(data.textContent || '').length} 字</span>
+              </div>
+              <textarea
+                rows={8}
+                value={data.textContent || ''}
+                onChange={(e) => updateNodeData(node.id, { textContent: e.target.value })}
+                placeholder="直接粘贴一章小说正文、输入故事创意，或点击上方上传整本 .txt / .docx 小说自动选章..."
+                className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
+              />
+            </div>
           </div>
         )}
 
@@ -262,22 +429,70 @@ export function NodeInspector() {
               </span>
             </button>
 
-            {/* Pick directly from existing Asset Library */}
+            {/* Asset role selector (@Image1 character vs @Image2 scene) */}
+            {!data.outputVideoUrl && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2">
+                <span className="text-[12px] font-semibold text-slate-600">素材用途角色</span>
+                <div className="flex gap-1">
+                  {(
+                    [
+                      ['character', '人物 (@Image1)'],
+                      ['scene', '场景 (@Image2)'],
+                      ['general', '通用'],
+                    ] as const
+                  ).map(([val, lbl]) => {
+                    const active = (data.assetCategory || 'general') === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => updateNodeData(node.id, { assetCategory: val })}
+                        className={`rounded-lg px-2 py-0.5 text-[11.5px] font-semibold transition ${
+                          active
+                            ? val === 'character'
+                              ? 'bg-violet-600 text-white'
+                              : val === 'scene'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-700 text-white'
+                            : 'bg-white text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Pick directly from existing categorized Asset Library */}
             {(() => {
+              const isSceneNode =
+                data.assetCategory === 'scene' || /(?:场景|背景|环境)/.test(data.title || '');
               const isPortraitNode =
-                (Boolean(data.previewUrl) && !data.outputVideoUrl) ||
+                data.assetCategory === 'character' ||
+                (Boolean(data.previewUrl) && !data.outputVideoUrl && !isSceneNode) ||
                 (!data.outputVideoUrl &&
-                  /(?:定妆|锚点图|主角图|人像|参考图(?!\s*\/\s*素材))/.test(data.title || ''));
+                  /(?:定妆|锚点图|主角图|人像|人物|角色|三视图|参考图(?!\s*\/\s*素材))/.test(data.title || ''));
               const cleanLib = assets.filter(
                 (a) =>
                   (a.kind === 'image' || a.kind === 'video') &&
                   !a.filename.startsWith('split_') &&
                   !a.filename.startsWith('keyframe_') &&
-                  !a.filename.startsWith('mock_'),
+                  !a.filename.startsWith('mock_') &&
+                  !a.filename.startsWith('tail_'),
               );
-              const visibleLib = cleanLib.filter((a) =>
-                libraryFilter === 'all' ? true : a.kind === libraryFilter,
-              );
+              const visibleLib = cleanLib.filter((a) => {
+                if (libraryFilter === 'all') return true;
+                if (libraryFilter === 'video') return a.kind === 'video';
+                if (libraryFilter === 'character') {
+                  return a.kind === 'image' && (a.category === 'character' || !a.category || a.category === 'general');
+                }
+                if (libraryFilter === 'scene') {
+                  return a.kind === 'image' && a.category === 'scene';
+                }
+                return true;
+              });
               return (
                 <div className="space-y-2">
                   <button
@@ -286,24 +501,25 @@ export function NodeInspector() {
                       const next = !showLibraryPicker;
                       setShowLibraryPicker(next);
                       if (next) {
-                        setLibraryFilter(isPortraitNode ? 'image' : 'video');
+                        setLibraryFilter(isSceneNode ? 'scene' : isPortraitNode ? 'character' : 'video');
                         refreshAssets();
                       }
                     }}
                     className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-[13px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40 hover:text-blue-700"
                   >
                     <FolderOpen className="h-4 w-4 text-blue-600" />
-                    {showLibraryPicker ? '收起素材库选择' : `从素材库直接选择 (${cleanLib.length})`}
+                    {showLibraryPicker ? '收起素材库选择' : `从分类素材库直接选择 (${cleanLib.length})`}
                   </button>
 
                   {showLibraryPicker && (
                     <div className="space-y-2.5 rounded-xl border border-blue-200/80 bg-slate-50/80 p-3">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <span className="text-[12px] font-semibold text-slate-600">点击缩略图直接选用</span>
-                        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11.5px]">
+                        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
                           {(
                             [
-                              ['image', '图片'],
+                              ['character', '人物'],
+                              ['scene', '场景'],
                               ['video', '视频'],
                               ['all', '全部'],
                             ] as const
@@ -325,13 +541,15 @@ export function NodeInspector() {
                       </div>
                       {visibleLib.length === 0 ? (
                         <div className="py-5 text-center text-[12px] text-slate-400">
-                          素材库暂无此类型素材，可切换上方「全部」或上传新文件
+                          当前分类暂无素材，可点「全部」查看或去左侧「素材库」生成/归类
                         </div>
                       ) : (
                         <div className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto pr-0.5">
                           {visibleLib.map((item) => {
                             const selected = data.assetId === item.id;
                             const thumb = item.kind === 'image' ? item.url : item.thumbnail_url;
+                            const dispName =
+                              item.label || item.filename.replace(/^up_(?:dy_)?[0-9a-f]+_/i, '');
                             return (
                               <button
                                 key={item.id}
@@ -343,15 +561,16 @@ export function NodeInspector() {
                                     outputVideoUrl: item.kind === 'video' ? item.url : undefined,
                                     audioUrl: undefined,
                                     assetId: item.id,
+                                    assetCategory: item.category || data.assetCategory,
                                     detectedAspectRatio: item.aspect_ratio || undefined,
                                     totalDurationMs: item.duration_ms || undefined,
                                     status: 'completed',
-                                    statusMessage: `已从素材库选用：${item.filename}`,
+                                    statusMessage: `已从素材库选用：${dispName}`,
                                   });
                                   setShowLibraryPicker(false);
-                                  pushToast(`已从素材库选用「${item.filename}」`, 'success');
+                                  pushToast(`已从素材库选用「${dispName}」`, 'success');
                                 }}
-                                title={item.filename}
+                                title={dispName}
                                 className={`group relative overflow-hidden rounded-lg border-2 bg-slate-950 text-left transition ${
                                   selected
                                     ? 'border-blue-500 ring-2 ring-blue-200'
@@ -362,7 +581,7 @@ export function NodeInspector() {
                                   {thumb ? (
                                     <img
                                       src={thumb}
-                                      alt={item.filename}
+                                      alt={dispName}
                                       className="h-full w-full object-contain"
                                     />
                                   ) : (
@@ -371,11 +590,25 @@ export function NodeInspector() {
                                     </span>
                                   )}
                                 </div>
-                                <span className="absolute left-1 top-1 rounded bg-slate-900/80 px-1 py-0.5 text-[10px] font-medium text-white">
-                                  {item.kind === 'video' ? '视频' : '图'}
+                                <span
+                                  className={`absolute left-1 top-1 rounded px-1 py-0.5 text-[10px] font-medium text-white ${
+                                    item.category === 'character'
+                                      ? 'bg-violet-600/85'
+                                      : item.category === 'scene'
+                                        ? 'bg-emerald-600/85'
+                                        : 'bg-slate-900/80'
+                                  }`}
+                                >
+                                  {item.kind === 'video'
+                                    ? '视频'
+                                    : item.category === 'character'
+                                      ? '人物'
+                                      : item.category === 'scene'
+                                        ? '场景'
+                                        : '图'}
                                 </span>
                                 <div className="truncate bg-white px-1.5 py-1 text-[10.5px] font-medium text-slate-600">
-                                  {item.filename.replace(/^up_(?:dy_)?[0-9a-f]+_/i, '')}
+                                  {dispName}
                                 </div>
                               </button>
                             );
@@ -471,7 +704,44 @@ export function NodeInspector() {
                       </button>
                       <button
                         type="button"
-                        disabled={croppingFace || enhancingPortrait}
+                        disabled={enhancingPortrait || croppingFace || generatingThreeView}
+                        onClick={async () => {
+                          setGeneratingThreeView(true);
+                          try {
+                            const tv = await api.generateThreeView(data.assetId!, {
+                              aspect_ratio: '16:9',
+                              label: (data.title || '角色').slice(0, 18),
+                            });
+                            updateNodeData(node.id, {
+                              previewUrl: tv.url,
+                              assetId: tv.id,
+                              assetCategory: 'character',
+                              detectedAspectRatio: tv.aspect_ratio || '16:9',
+                              statusMessage: `已由 Muse AI 生成标准人物三视图 (${tv.width || 0}×${tv.height || 0})`,
+                            });
+                            await refreshAssets();
+                            pushToast('Muse AI 已生成标准人物三视图并收入「人物库」（原图已保留）', 'success');
+                          } catch (err: any) {
+                            pushToast(`生成三视图失败：${err?.message}`, 'error');
+                          } finally {
+                            setGeneratingThreeView(false);
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 py-2 text-[12.5px] font-semibold text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+                        title="调用 Muse Image 2.0 基于此人物照生成正/侧/背标准三视图角色表（原创短剧多视角锁角色神器）"
+                      >
+                        {generatingThreeView ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Layers className="h-3.5 w-3.5" />
+                        )}
+                        {generatingThreeView
+                          ? 'Muse 正在生成标准三视图 (~30s)...'
+                          : 'Muse AI 一键生成标准人物三视图（正/侧/背）'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={croppingFace || enhancingPortrait || generatingThreeView}
                         onClick={async () => {
                           setCroppingFace(true);
                           try {
@@ -599,6 +869,119 @@ export function NodeInspector() {
                   </button>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* AI Screenwriter / Storyboard settings */}
+        {data.kind === 'write' && (
+          <div className="space-y-3 rounded-xl border border-violet-100 bg-violet-50/40 p-3.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['script_storyboard', '小说润色成短剧分镜'],
+                  ['free_write', '自由文本扩写'],
+                ] as const
+              ).map(([modeVal, lbl]) => {
+                const active = (data.writeMode || 'script_storyboard') === modeVal;
+                return (
+                  <button
+                    key={modeVal}
+                    type="button"
+                    onClick={() => updateNodeData(node.id, { writeMode: modeVal })}
+                    className={`rounded-xl border px-2.5 py-2 text-[12px] font-semibold transition ${
+                      active
+                        ? 'border-violet-500 bg-violet-600 text-white shadow-2xs'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                );
+              })}
+            </div>
+
+            {(data.writeMode || 'script_storyboard') === 'script_storyboard' && (
+              <>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-600">
+                      拆解镜头数 (2-8)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={8}
+                      value={data.scriptShotCount || 4}
+                      onChange={(e) =>
+                        updateNodeData(node.id, {
+                          scriptShotCount: Math.max(2, Math.min(8, Number(e.target.value) || 4)),
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[12px] font-semibold text-slate-600">
+                      单镜时长 (4-12s)
+                    </label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={12}
+                      value={data.scriptShotDuration || 6}
+                      onChange={(e) =>
+                        updateNodeData(node.id, {
+                          scriptShotDuration: Math.max(4, Math.min(12, Number(e.target.value) || 6)),
+                        })
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[13px]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold text-slate-600">画面与短剧风格</label>
+                  <input
+                    value={data.visualStyle || '电影质感写实短剧'}
+                    onChange={(e) => updateNodeData(node.id, { visualStyle: e.target.value })}
+                    placeholder="如：电影质感写实短剧 / 国风动漫 / 都市悬疑"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[12.5px] outline-none focus:border-violet-400"
+                  />
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {['电影质感写实短剧', '都市高甜情感剧', '悬疑反转大片', '国风动漫漫剧'].map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => updateNodeData(node.id, { visualStyle: st })}
+                        className="rounded-md border border-violet-200/80 bg-white px-2 py-0.5 text-[11px] text-violet-700 hover:bg-violet-50"
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-violet-900">
+                  <input
+                    type="checkbox"
+                    checked={data.chainTailFrames ?? true}
+                    onChange={(e) => updateNodeData(node.id, { chainTailFrames: e.target.checked })}
+                    className="h-4 w-4 rounded border-slate-300 text-violet-600"
+                  />
+                  <span>展开到画布时自动开启「尾帧接力」（镜头衔接更丝滑）</span>
+                </label>
+
+                {data.scriptShots && data.scriptShots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => expandScriptShots(node.id)}
+                    className="w-full rounded-xl bg-violet-600 py-2 text-[13px] font-semibold text-white shadow-xs hover:bg-violet-700"
+                  >
+                    一键展开 {data.scriptShots.length} 个分镜视频到画布
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -1008,7 +1391,11 @@ export function NodeInspector() {
                 onChange={(e) => updateNodeData(node.id, { model: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[13px] outline-none focus:border-blue-400"
               >
-                <option value="auto">自动分配模型（默认 Muse 通道）</option>
+                <option value="auto">
+                  {data.kind === 'write'
+                    ? '自动优先外部大模型（如小米 V2.6 · 不占 Muse）'
+                    : '自动分配模型（默认 Muse 通道）'}
+                </option>
                 {data.kind === 'write' && <option value="muse-spark">Muse Spark（muse2api）</option>}
                 {data.kind === 'image' && (
                   <option value="muse-image-2.0">Muse Image 2.0（muse2api）</option>
@@ -1085,8 +1472,83 @@ export function NodeInspector() {
           </div>
         )}
 
-        {/* Write node output */}
-        {data.kind === 'write' && data.outputText && (
+        {/* Write node structured storyboard editor & output */}
+        {data.kind === 'write' && data.scriptShots && data.scriptShots.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[13px] font-semibold text-slate-700">
+                已润色分镜剧本（{data.scriptShots.length} 镜，可直接微调后展开）
+              </label>
+              <button
+                type="button"
+                onClick={() => expandScriptShots(node.id)}
+                className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-violet-700"
+              >
+                展开到画布
+              </button>
+            </div>
+            {((data.scriptCharacters && data.scriptCharacters.length > 0) ||
+              (data.scriptScenes && data.scriptScenes.length > 0)) && (
+              <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-[12px]">
+                {data.scriptCharacters && data.scriptCharacters.length > 0 && (
+                  <div className="text-slate-700">
+                    <span className="font-semibold text-violet-700">人物：</span>
+                    {data.scriptCharacters.map((c) => `${c.name}（${c.visual}）`).join('；')}
+                  </div>
+                )}
+                {data.scriptScenes && data.scriptScenes.length > 0 && (
+                  <div className="text-slate-700">
+                    <span className="font-semibold text-emerald-700">场景：</span>
+                    {data.scriptScenes.map((s) => `${s.name}（${s.visual}）`).join('；')}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="max-h-80 space-y-2.5 overflow-y-auto pr-0.5">
+              {data.scriptShots.map((sh, idx) => (
+                <div
+                  key={sh.index}
+                  className="space-y-1.5 rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[12px] font-bold text-violet-700">
+                      镜 {sh.index} · {sh.title}
+                      {sh.camera ? ` [${sh.camera}]` : ''}
+                    </span>
+                    <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                      {sh.duration}s
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={sh.visual_prompt}
+                    onChange={(e) => {
+                      const next = (data.scriptShots || []).map((item, i) =>
+                        i === idx ? { ...item, visual_prompt: e.target.value } : item,
+                      );
+                      updateNodeData(node.id, { scriptShots: next });
+                    }}
+                    className="w-full rounded-lg border border-slate-200 p-2 text-[12px] leading-relaxed text-slate-700 outline-none focus:border-violet-400"
+                  />
+                  <input
+                    value={sh.dialogue || ''}
+                    onChange={(e) => {
+                      const next = (data.scriptShots || []).map((item, i) =>
+                        i === idx ? { ...item, dialogue: e.target.value } : item,
+                      );
+                      updateNodeData(node.id, { scriptShots: next });
+                    }}
+                    placeholder="台词 / 旁白（可选）"
+                    className="w-full rounded-lg border border-slate-100 bg-slate-50 px-2 py-1 text-[11.5px] text-slate-600 outline-none focus:border-violet-300"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Write node plain output (free_write or fallback) */}
+        {data.kind === 'write' && data.outputText && !(data.scriptShots && data.scriptShots.length > 0) && (
           <div>
             <label className="mb-1.5 block text-[13px] font-semibold text-slate-600">生成结果</label>
             <div className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-[13.5px] leading-relaxed text-slate-700">

@@ -124,6 +124,8 @@ async def init_db() -> None:
                 id TEXT PRIMARY KEY,
                 project_id TEXT,
                 kind TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
+                label TEXT,
                 filename TEXT NOT NULL,
                 file_path TEXT NOT NULL,
                 thumbnail_path TEXT,
@@ -149,6 +151,14 @@ async def init_db() -> None:
             );
             """
         )
+        await db.commit()
+        # Safe additive migrations for existing SQLite databases
+        cur = await db.execute("PRAGMA table_info(assets)")
+        cols = {row[1] for row in await cur.fetchall()}
+        if "category" not in cols:
+            await db.execute("ALTER TABLE assets ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        if "label" not in cols:
+            await db.execute("ALTER TABLE assets ADD COLUMN label TEXT")
         await db.commit()
 
 
@@ -620,6 +630,30 @@ async def get_run_nodes(run_id: str) -> dict[str, Any]:
 
 
 # ---------------- Assets ----------------
+VALID_ASSET_CATEGORIES = {"character", "scene", "source_video", "export", "general"}
+
+
+def _infer_asset_category(row: dict[str, Any]) -> str:
+    explicit = (row.get("category") or "").strip().lower()
+    if explicit in VALID_ASSET_CATEGORIES:
+        return explicit
+    kind = row.get("kind") or ""
+    fname = (row.get("filename") or "").lower()
+    if kind == "export":
+        return "export"
+    if kind == "video":
+        if fname.startswith("up_"):
+            return "source_video"
+        return "general"
+    if kind == "image":
+        if fname.startswith(("headshot_", "muse_3view_", "muse_portrait_")):
+            return "character"
+        if fname.startswith("muse_scene_"):
+            return "scene"
+        return "general"
+    return "general"
+
+
 async def create_asset(
     kind: str,
     filename: str,
@@ -628,16 +662,22 @@ async def create_asset(
     project_id: str | None = None,
     source_node_id: str | None = None,
     thumbnail_path: str | None = None,
+    category: str | None = None,
+    label: str | None = None,
 ) -> dict[str, Any]:
     aid = f"asset_{uuid.uuid4().hex[:10]}"
     now = utc_now_iso()
+    cat = (category or "").strip().lower()
+    if cat not in VALID_ASSET_CATEGORIES:
+        cat = _infer_asset_category({"kind": kind, "filename": filename})
+    clean_label = (label or "").strip()[:80] or None
     async with open_db(write=True) as db:
         await db.execute(
             """
-            INSERT INTO assets (id, project_id, kind, filename, file_path, thumbnail_path, source_node_id, size_bytes, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO assets (id, project_id, kind, category, label, filename, file_path, thumbnail_path, source_node_id, size_bytes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (aid, project_id, kind, filename, file_path, thumbnail_path, source_node_id, size_bytes, now),
+            (aid, project_id, kind, cat, clean_label, filename, file_path, thumbnail_path, source_node_id, size_bytes, now),
         )
         await db.commit()
     return _format_asset_row(
@@ -645,6 +685,8 @@ async def create_asset(
             "id": aid,
             "project_id": project_id,
             "kind": kind,
+            "category": cat,
+            "label": clean_label,
             "filename": filename,
             "file_path": file_path,
             "thumbnail_path": thumbnail_path,
@@ -662,6 +704,8 @@ def _format_asset_row(row: dict[str, Any]) -> dict[str, Any]:
         "id": row["id"],
         "project_id": row["project_id"],
         "kind": row["kind"],
+        "category": _infer_asset_category(row),
+        "label": row.get("label") or None,
         "filename": row["filename"],
         "file_path": row["file_path"],
         "url": url,
@@ -670,6 +714,30 @@ def _format_asset_row(row: dict[str, Any]) -> dict[str, Any]:
         "size_bytes": row["size_bytes"],
         "created_at": row["created_at"],
     }
+
+
+async def update_asset(
+    asset_id: str,
+    *,
+    category: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any] | None:
+    existing = await get_asset(asset_id)
+    if not existing:
+        return None
+    next_cat = existing["category"]
+    if category is not None and category.strip().lower() in VALID_ASSET_CATEGORIES:
+        next_cat = category.strip().lower()
+    next_label = existing.get("label")
+    if label is not None:
+        next_label = label.strip()[:80] or None
+    async with open_db(write=True) as db:
+        await db.execute(
+            "UPDATE assets SET category = ?, label = ? WHERE id = ?",
+            (next_cat, next_label, asset_id),
+        )
+        await db.commit()
+    return await get_asset(asset_id)
 
 
 async def list_assets(project_id: str | None = None) -> list[dict[str, Any]]:

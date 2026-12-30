@@ -24,6 +24,7 @@ from ..media.processor import (
 )
 from ..providers.muse2api_client import Muse2ApiClient, openai_compat_chat
 from .prompt_matcher import generate_auto_remake_prompt, pick_external_vision_provider
+from .script_writer import generate_storyboard_script, pick_external_text_provider
 
 
 def _clip_text(val: str | None, limit: int = 500) -> str | None:
@@ -409,7 +410,22 @@ class WorkflowOrchestrator:
         video_aspect_ratios: list[str] = []
         image_aspect_ratios: list[str] = []
 
-        for pid in parent_ids:
+        node_lookup = {n["id"]: n for n in (ctx.graph.get("nodes") or [])}
+
+        def _parent_image_priority(pid: str) -> int:
+            pn = node_lookup.get(pid) or {}
+            pd = pn.get("data") or {}
+            cat = str(pd.get("assetCategory") or "").lower()
+            ttl = str(pd.get("title") or "")
+            if cat == "character" or any(k in ttl for k in ("人物", "主角", "角色", "定妆", "三视图")):
+                return 0
+            if cat == "scene" or any(k in ttl for k in ("场景", "背景", "环境")):
+                return 2
+            return 1
+
+        ordered_parents = sorted(parent_ids, key=_parent_image_priority)
+
+        for pid in ordered_parents:
             out = ctx.node_outputs.get(pid) or {}
             if out.get("text"):
                 texts.append(out["text"])
@@ -520,8 +536,15 @@ class WorkflowOrchestrator:
             }
 
         if kind == "write":
-            if data.get("outputText"):
-                return {"text": data["outputText"]}
+            if data.get("outputText") or data.get("scriptShots"):
+                return {
+                    "text": data.get("outputText") or "",
+                    "script_shots": data.get("scriptShots"),
+                    "script_characters": data.get("scriptCharacters"),
+                    "script_scenes": data.get("scriptScenes"),
+                    "episode_title": data.get("episodeTitle"),
+                    "style_note": data.get("styleNote"),
+                }
             return None
 
         if kind == "image":
@@ -819,28 +842,93 @@ class WorkflowOrchestrator:
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                 return nid
 
-            # 3. AI WRITING
+            # 3. AI WRITING & NOVEL-TO-STORYBOARD SCREENWRITER
             if kind == "write":
+                write_mode = data.get("writeMode") or "script_storyboard"
+                model_sel = data.get("model") or "auto"
+                ext_provs = await db.list_external_providers(include_secret=True)
+                ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:3]] or None
+
+                if write_mode == "script_storyboard":
+                    source_text = (upstream["text"] or data.get("prompt") or "").strip()
+                    if not source_text:
+                        raise RuntimeError("请先在上游「文本/小说」节点导入小说选章或输入故事梗概")
+                    shot_count = max(2, min(8, int(data.get("scriptShotCount") or 4)))
+                    shot_dur = max(4, min(12, int(data.get("scriptShotDuration") or 6)))
+                    visual_style = str(data.get("visualStyle") or "电影质感写实短剧").strip()
+                    director_inst = str(data.get("prompt") or "").strip()
+
+                    ext_preview = pick_external_text_provider(pool_cfg, ext_provs, model_sel=model_sel)
+                    eng_name = f"{ext_preview['name']} ({ext_preview['model']})" if ext_preview else "AI 编剧"
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "running",
+                        progress=25,
+                        status_message=f"{eng_name} 正在润色章节并拆解 {shot_count} 镜分镜剧本...",
+                    )
+                    await self._emit_run(
+                        ctx,
+                        active_node_id=nid,
+                        active_node_title=title,
+                        active_message=f"{eng_name} 正在改编分镜剧本...",
+                    )
+
+                    script_res = await generate_storyboard_script(
+                        source_text=source_text,
+                        director_instruction=director_inst,
+                        shot_count=shot_count,
+                        shot_duration=shot_dur,
+                        visual_style=visual_style,
+                        has_character_ref=True,
+                        has_scene_ref=True,
+                        mode=ctx.mode,
+                        model_sel=model_sel,
+                        pool_cfg=pool_cfg,
+                        external_providers=ext_provs,
+                        muse_client=muse_client,
+                        ref_data_urls=ref_data_urls,
+                        account_id=data.get("accountId"),
+                    )
+                    out = {
+                        "text": script_res["formatted_text"],
+                        "episode_title": script_res["episode_title"],
+                        "style_note": script_res["style_note"],
+                        "script_characters": script_res["characters"],
+                        "script_scenes": script_res["scenes"],
+                        "script_shots": script_res["shots"],
+                        "engine": script_res["engine"],
+                    }
+                    ctx.node_outputs[nid] = out
+                    ctx.completed_ids.add(nid)
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "completed",
+                        progress=100,
+                        account_label=script_res["engine"],
+                        status_message=f"已完成润色并拆解 {len(script_res['shots'])} 个镜头（可一键展开到画布）",
+                        output=out,
+                    )
+                    await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
+                    return nid
+
+                # Free-form writing mode (auto-routes to configured external LLM such as Xiaomi MiMo when model=='auto')
                 prompt = f"{upstream['text']}\n\n指令：{data.get('prompt') or '扩写创意脚本与分镜'}".strip()
+                ext = pick_external_text_provider(pool_cfg, ext_provs, model_sel=model_sel)
+                eng_label = f"{ext['name']} · {ext['model']}" if ext else "Muse Spark"
                 await self._emit_node(
-                    ctx, node, "running", progress=25, status_message="正在调用大模型生成分镜脚本..."
+                    ctx, node, "running", progress=25, status_message=f"正在调用 {eng_label} 润色脚本..."
                 )
                 await self._emit_run(
                     ctx,
                     active_node_id=nid,
                     active_node_title=title,
-                    active_message="AI 写作正在扩写分镜脚本...",
+                    active_message=f"{eng_label} 正在扩写分镜脚本...",
                 )
-                model_sel = data.get("model") or "auto"
-                if model_sel.startswith("provider:"):
-                    _, prov_id, prov_model = model_sel.split(":", 2)
-                    provs = await db.list_external_providers(include_secret=True)
-                    prov = next((p for p in provs if p["id"] == prov_id), None)
-                    if not prov:
-                        raise RuntimeError("未找到所选外部模型供应商")
-                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:3]] or None
+                if ext:
                     text_out = await openai_compat_chat(
-                        prov["base_url"], prov["api_key"], prov_model, prompt, ref_data_urls=ref_data_urls
+                        ext["base_url"], ext["api_key"], ext["model"], prompt, ref_data_urls=ref_data_urls
                     )
                 elif ctx.mode == "mock":
                     await asyncio.sleep(1.0)
@@ -852,19 +940,24 @@ class WorkflowOrchestrator:
                         f"原始依据：{prompt[:120]}"
                     )
                 else:
-                    ref_data_urls = [file_to_data_url(p) for p in upstream["image_paths"][:3]]
                     text_out = await muse_client.chat_completion(
                         prompt,
-                        model=model_sel,
+                        model=model_sel if model_sel != "auto" else "muse-spark",
                         ref_data_urls=ref_data_urls,
                         account_id=data.get("accountId"),
                     )
 
-                out = {"text": text_out}
+                out = {"text": text_out, "engine": eng_label}
                 ctx.node_outputs[nid] = out
                 ctx.completed_ids.add(nid)
                 await self._emit_node(
-                    ctx, node, "completed", progress=100, status_message="脚本扩写完成", output=out
+                    ctx,
+                    node,
+                    "completed",
+                    progress=100,
+                    account_label=eng_label,
+                    status_message="脚本扩写完成",
+                    output=out,
                 )
                 await self._emit_run(ctx, completed_nodes=len(ctx.completed_ids))
                 return nid

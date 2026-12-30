@@ -362,3 +362,138 @@ def test_viral_remake_split_and_audio_restore(monkeypatch, tmp_path):
         ex2_out = final2["nodes"]["ex1"]["output"]
         assert ex2_out["export_video_url"] != ex_out["export_video_url"]
         assert (exports_dir / Path(ex2_out["export_video_url"]).name).is_file()
+
+
+def test_novel_chapters_script_and_categorized_assets(tmp_path: Path, monkeypatch):
+    import time
+    from fastapi.testclient import TestClient
+
+    import app.config as cfg
+    import app.db.database as db_mod
+    import app.media.novel_parser as novel_mod
+    import app.media.processor as proc
+    import app.routers.api as api_mod
+
+    data_dir = tmp_path / "data"
+    assets_dir = data_dir / "assets"
+    exports_dir = data_dir / "exports"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    exports_dir.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(cfg, "DATA_DIR", data_dir)
+    monkeypatch.setattr(cfg, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(cfg, "EXPORTS_DIR", exports_dir)
+    monkeypatch.setattr(cfg, "DB_PATH", data_dir / "test_novel.db")
+    monkeypatch.setattr(db_mod, "DB_PATH", data_dir / "test_novel.db")
+    monkeypatch.setattr(api_mod, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(novel_mod, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(proc, "ASSETS_DIR", assets_dir)
+    monkeypatch.setattr(proc, "EXPORTS_DIR", exports_dir)
+
+    from app.main import app
+
+    _, char_png, _ = proc.generate_mock_image("Hero", variant_index=0, aspect_ratio="9:16")
+
+    sample_novel = (
+        "第一章 雨夜重逢\n"
+        "深秋的细雨拍打着咖啡馆落地窗，林婉儿推门而入，目光落在靠窗的男子身上。\n"
+        "男子放下咖啡杯抬头看她，声音低沉而克制。\n\n"
+        "第二章 暗巷追逐\n"
+        "霓虹灯倒映在积水的青石板路上，脚步声在窄巷深处骤然加快。\n"
+        "林婉儿闪身躲入骑楼阴影中，屏住呼吸听着身后的动静。\n"
+    ).encode("utf-8")
+
+    with TestClient(app) as client:
+        client.put("/api/pool/config", json={"mode": "mock", "mock_account_count": 2})
+
+        # 1. Novel upload & chapter parsing
+        parsed = client.post(
+            "/api/novels/parse",
+            files={"file": ("雨夜迷踪.txt", sample_novel, "text/plain")},
+        )
+        assert parsed.status_code == 200, parsed.text
+        pdata = parsed.json()
+        assert pdata["chapter_count"] == 2
+        assert "雨夜重逢" in pdata["chapters"][0]["title"]
+        assert "暗巷追逐" in pdata["chapters"][1]["title"]
+
+        ch2 = client.get(f"/api/novels/{pdata['novel_id']}/chapters/2")
+        assert ch2.status_code == 200
+        ch2_data = ch2.json()
+        assert "青石板路" in ch2_data["content"]
+
+        # 2. Categorized asset upload, re-tagging, 3-view & AI scene generation
+        with open(char_png, "rb") as f:
+            up_char = client.post(
+                "/api/assets/upload",
+                files={"file": ("lin.png", f, "image/png")},
+                data={"category": "character", "label": "林婉儿"},
+            ).json()
+        assert up_char["category"] == "character"
+        assert up_char["label"] == "林婉儿"
+
+        tv = client.post(f"/api/assets/{up_char['id']}/generate-three-view", json={"aspect_ratio": "16:9"})
+        assert tv.status_code == 200, tv.text
+        tv_data = tv.json()
+        assert tv_data["category"] == "character"
+        assert "三视图" in (tv_data.get("label") or "")
+
+        sc = client.post(
+            "/api/assets/generate-scene",
+            json={"prompt": "雨夜霓虹咖啡馆室内，暖黄色吊灯", "aspect_ratio": "9:16", "label": "雨夜咖啡馆"},
+        )
+        assert sc.status_code == 200, sc.text
+        sc_data = sc.json()
+        assert sc_data["category"] == "scene"
+        assert sc_data["label"] == "雨夜咖啡馆"
+
+        patched = client.patch(f"/api/assets/{up_char['id']}", json={"category": "scene", "label": "改标测试"})
+        assert patched.status_code == 200
+        assert patched.json()["category"] == "scene"
+
+        # 3. Novel chapter -> structured AI storyboard script run
+        graph = {
+            "nodes": [
+                {
+                    "id": "n_txt",
+                    "type": "workflowNode",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"kind": "text", "title": "小说选章", "textContent": ch2_data["content"]},
+                },
+                {
+                    "id": "n_scr",
+                    "type": "workflowNode",
+                    "position": {"x": 380, "y": 0},
+                    "data": {
+                        "kind": "write",
+                        "title": "AI 编剧拆镜",
+                        "writeMode": "script_storyboard",
+                        "scriptShotCount": 3,
+                        "scriptShotDuration": 6,
+                        "visualStyle": "悬疑电影短剧",
+                        "prompt": "突出紧张压迫感",
+                    },
+                },
+            ],
+            "edges": [{"id": "e_ts", "source": "n_txt", "target": "n_scr"}],
+        }
+        proj = client.post(
+            "/api/projects",
+            json={"name": "小说拆镜单测", "template_type": "novel_drama", "graph_json": graph},
+        ).json()
+        run = client.post(
+            f"/api/projects/{proj['id']}/runs",
+            json={"mode": "mock", "graph_json": graph},
+        ).json()
+        final = None
+        for _ in range(60):
+            st = client.get(f"/api/runs/{run['id']}").json()
+            if st["run"]["status"] in ("completed", "failed", "cancelled"):
+                final = st
+                break
+            time.sleep(0.2)
+        assert final is not None and final["run"]["status"] == "completed", final
+        scr_out = final["nodes"]["n_scr"]["output"]
+        assert len(scr_out["script_shots"]) == 3
+        assert scr_out["episode_title"]
+        assert "@Image1" in scr_out["script_shots"][0]["visual_prompt"]

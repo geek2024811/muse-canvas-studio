@@ -1,6 +1,8 @@
 import type {
+  AssetCategory,
   AssetItem,
   CanvasProject,
+  NovelChapterMeta,
   PoolConfig,
   TaskRecord,
   WorkflowRunState,
@@ -170,16 +172,29 @@ export const api = {
   // Assets
   listAssets: (projectId?: string) =>
     request<{ assets: AssetItem[] }>(projectId ? `/assets?project_id=${projectId}` : '/assets'),
-  uploadAsset: (file: File, projectId?: string, sourceNodeId?: string) => {
+  uploadAsset: (
+    file: File,
+    projectId?: string,
+    sourceNodeId?: string,
+    category?: AssetCategory,
+    label?: string,
+  ) => {
     const form = new FormData();
     form.append('file', file);
     if (projectId) form.append('project_id', projectId);
     if (sourceNodeId) form.append('source_node_id', sourceNodeId);
+    if (category) form.append('category', category);
+    if (label) form.append('label', label);
     return request<AssetItem>('/assets/upload', {
       method: 'POST',
       body: form,
     });
   },
+  updateAsset: (id: string, payload: { category?: AssetCategory; label?: string }) =>
+    request<AssetItem>(`/assets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   importAssetFromUrl: (urlText: string, projectId?: string, sourceNodeId?: string) =>
     request<AssetItem & { title?: string; author?: string; platform?: string }>('/assets/import-url', {
       method: 'POST',
@@ -200,11 +215,54 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ aspect_ratio: aspectRatio }),
     }),
+  generateThreeView: (assetId: string, payload?: { aspect_ratio?: string; label?: string }) =>
+    request<AssetItem & { enhanced_by?: string }>(`/assets/${assetId}/generate-three-view`, {
+      method: 'POST',
+      body: JSON.stringify(payload || { aspect_ratio: '16:9' }),
+    }),
+  generateSceneAsset: (payload: {
+    prompt: string;
+    aspect_ratio?: string;
+    label?: string;
+    project_id?: string;
+  }) =>
+    request<AssetItem & { generated_by?: string }>('/assets/generate-scene', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   cleanupAssets: (scope: 'temp' | 'generated' = 'temp') =>
     request<{ ok: boolean; deleted_count: number; freed_bytes: number; scope: string }>('/assets/cleanup', {
       method: 'POST',
       body: JSON.stringify({ scope }),
     }),
+
+  // Novels (upload + chapter split)
+  parseNovel: (payload: { file?: File; raw_text?: string; title?: string }) => {
+    const form = new FormData();
+    if (payload.file) form.append('file', payload.file);
+    if (payload.raw_text) form.append('raw_text', payload.raw_text);
+    if (payload.title) form.append('title', payload.title);
+    return request<{
+      novel_id: string;
+      title: string;
+      total_chars: number;
+      chapter_count: number;
+      chapters: NovelChapterMeta[];
+      first_chapter: { index: number; title: string; content: string; char_count: number };
+    }>('/novels/parse', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  getNovelChapter: (novelId: string, chapterIndex: number) =>
+    request<{
+      novel_id: string;
+      novel_title: string;
+      index: number;
+      title: string;
+      content: string;
+      char_count: number;
+    }>(`/novels/${novelId}/chapters/${chapterIndex}`),
 
   // Tasks
   listTasks: (limit = 100) => request<{ tasks: TaskRecord[] }>(`/tasks?limit=${limit}`),

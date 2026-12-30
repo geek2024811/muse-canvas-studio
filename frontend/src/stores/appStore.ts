@@ -12,6 +12,7 @@ import {
 import { api } from '../services/api';
 import {
   createEcommerceTemplate,
+  createNovelDramaTemplate,
   createStreetDanceTemplate,
   createViralRemakeI2VTemplate,
   createViralSwapTemplate,
@@ -92,7 +93,7 @@ interface AppState {
 
   loadProject: (id: string) => Promise<void>;
   createNewProject: (
-    template?: 'street_dance' | 'ecommerce' | 'viral_swap' | 'viral_remake_i2v' | 'blank',
+    template?: 'street_dance' | 'ecommerce' | 'viral_swap' | 'viral_remake_i2v' | 'novel_drama' | 'blank',
     name?: string,
   ) => Promise<void>;
   renameCurrentProject: (name: string) => Promise<void>;
@@ -112,6 +113,7 @@ interface AppState {
   deleteNode: (nodeId: string) => void;
   applyAutoLayout: () => void;
   expandSplitShots: (splitNodeId: string, route: 'route1_edit' | 'route2_i2v') => void;
+  expandScriptShots: (writeNodeId: string) => void;
   locateNode: (nodeId: string) => void;
 
   // Run control
@@ -310,7 +312,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? createViralSwapTemplate()
             : template === 'viral_remake_i2v'
               ? createViralRemakeI2VTemplate()
-              : { nodes: [], edges: [] };
+              : template === 'novel_drama'
+                ? createNovelDramaTemplate()
+                : { nodes: [], edges: [] };
     const defaultTitle =
       template === 'street_dance'
         ? `30s 竖屏街舞工作流 ${nowShortStamp()}`
@@ -320,7 +324,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? `爆款视频直换主角 ${nowShortStamp()}`
             : template === 'viral_remake_i2v'
               ? `爆款拆镜重绘复刻 ${nowShortStamp()}`
-              : `新建短片画布 ${nowShortStamp()}`;
+              : template === 'novel_drama'
+                ? `小说转短剧剧本 ${nowShortStamp()}`
+                : `新建短片画布 ${nowShortStamp()}`;
     const name = customName || defaultTitle;
     try {
       const created = await api.createProject({
@@ -760,6 +766,161 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  expandScriptShots: (writeNodeId) => {
+    const state = get();
+    const writeNode = state.nodes.find((n) => n.id === writeNodeId);
+    const shots = writeNode?.data.scriptShots || [];
+    if (!writeNode || shots.length === 0) {
+      get().pushToast('请先运行「AI 编剧润色与拆镜」节点生成结构化分镜', 'info');
+      return;
+    }
+
+    get().pushHistory();
+    const uid = Date.now().toString(36).slice(-4);
+    const chainTail = Boolean(writeNode.data.chainTailFrames);
+    const epTitle = writeNode.data.episodeTitle || '小说短剧成片';
+
+    // Remove previously expanded script video/export nodes cleanly so re-expanding never duplicates
+    const staleIds = new Set(
+      state.nodes
+        .filter((n) => n.id.startsWith('sc_vid_') || n.id.startsWith('sc_exp_'))
+        .map((n) => n.id),
+    );
+    const baseNodes = state.nodes.filter((n) => !staleIds.has(n.id));
+    const baseEdges = state.edges.filter((e) => !staleIds.has(e.source) && !staleIds.has(e.target));
+
+    const newNodes: Node<WorkflowNodeData>[] = [];
+    const newEdges: Edge[] = [];
+
+    // Locate or create Character (@Image1) and Scene (@Image2) reference nodes
+    let charNode = baseNodes.find(
+      (n) =>
+        n.data.kind === 'asset' &&
+        !n.data.outputVideoUrl &&
+        (n.data.assetCategory === 'character' || /(?:人物|主角|角色|定妆|三视图)/.test(n.data.title || '')),
+    );
+    let sceneNode = baseNodes.find(
+      (n) =>
+        n.data.kind === 'asset' &&
+        !n.data.outputVideoUrl &&
+        (n.data.assetCategory === 'scene' || /(?:场景|背景|环境)/.test(n.data.title || '')),
+    );
+
+    if (!charNode) {
+      const charId = `sc_char_${uid}`;
+      const firstChar = writeNode.data.scriptCharacters?.[0];
+      charNode = {
+        id: charId,
+        type: 'workflowNode',
+        position: { x: writeNode.position.x, y: writeNode.position.y + 260 },
+        data: {
+          kind: 'asset',
+          assetCategory: 'character',
+          title: firstChar ? `人物卡 · ${firstChar.name} (@Image1)` : '主角人物卡 (@Image1 · 人物库选)',
+          prompt: firstChar?.visual || '从人物库选取主角定妆照或标准三视图作为 @Image1',
+          status: 'idle',
+        },
+      };
+      newNodes.push(charNode);
+    }
+
+    if (!sceneNode) {
+      const sceneId = `sc_scene_${uid}`;
+      const firstScene = writeNode.data.scriptScenes?.[0];
+      sceneNode = {
+        id: sceneId,
+        type: 'workflowNode',
+        position: { x: writeNode.position.x, y: writeNode.position.y + 520 },
+        data: {
+          kind: 'asset',
+          assetCategory: 'scene',
+          title: firstScene ? `场景底图 · ${firstScene.name} (@Image2)` : '主场景底图 (@Image2 · 场景库选)',
+          prompt: firstScene?.visual || '从场景库选取或用 Muse 生成无人物纯场景底图作为 @Image2',
+          status: 'idle',
+        },
+      };
+      newNodes.push(sceneNode);
+    }
+
+    const exportId = `sc_exp_${uid}`;
+    let prevVidId: string | null = null;
+
+    shots.forEach((sh, idx) => {
+      const vidId = `sc_vid_${sh.index}_${uid}`;
+      const dur = Math.max(4, Math.min(15, Number(sh.duration) || 6));
+      const fullPrompt = sh.dialogue
+        ? `${sh.visual_prompt} 人物情绪与口型契合台词氛围：「${sh.dialogue}」`
+        : sh.visual_prompt;
+
+      newNodes.push({
+        id: vidId,
+        type: 'workflowNode',
+        position: { x: writeNode.position.x + 420, y: writeNode.position.y + idx * 240 },
+        data: {
+          kind: 'video',
+          title: `${sh.title || `镜头 ${sh.index}`} (${dur}s)`,
+          prompt: fullPrompt,
+          aspectRatio: '9:16',
+          duration: dur,
+          autoDuration: false,
+          autoPrompt: false,
+          videoMode: 'auto',
+          segmentIndex: sh.index,
+          model: 'muse-video-2.0',
+          accountId: 'auto',
+          status: 'idle',
+        },
+      });
+
+      // Wire Script -> Shot, Character (@Image1) -> Shot, Scene (@Image2) -> Shot, Shot -> Export
+      newEdges.push(
+        { id: `e_w_${vidId}`, source: writeNodeId, target: vidId, type: 'default' },
+        { id: `e_ch_${vidId}`, source: charNode!.id, target: vidId, type: 'default' },
+        { id: `e_sc_${vidId}`, source: sceneNode!.id, target: vidId, type: 'default' },
+        { id: `e_ex_${vidId}`, source: vidId, target: exportId, type: 'default' },
+      );
+      if (chainTail && prevVidId) {
+        newEdges.push({
+          id: `e_tail_${prevVidId}_${vidId}`,
+          source: prevVidId,
+          target: vidId,
+          type: 'default',
+        });
+      }
+      prevVidId = vidId;
+    });
+
+    newNodes.push({
+      id: exportId,
+      type: 'workflowNode',
+      position: { x: writeNode.position.x + 840, y: writeNode.position.y + 120 },
+      data: {
+        kind: 'export',
+        title: `${epTitle} (${shots.length}镜拼接)`,
+        prompt: '自动拼接全部短剧分镜，并启用 0.15s 微溶合平滑衔接',
+        aspectRatio: '9:16',
+        stitchMode: 'concat_normalize',
+        trimToSourceDuration: false,
+        restoreOriginalAudio: false,
+        seamBlendSec: 0.15,
+        status: 'idle',
+      },
+    });
+
+    const mergedNodes = autoLayoutGraph([...baseNodes, ...newNodes], [...baseEdges, ...newEdges]);
+    set({
+      nodes: mergedNodes,
+      edges: [...baseEdges, ...newEdges],
+      saveState: 'unsaved',
+      fitViewTs: Date.now(),
+    });
+    scheduleAutoSave(get);
+    get().pushToast(
+      `已按剧本展开 ${shots.length} 个分镜视频节点（已自动连接人物与场景参考${chainTail ? ' + 尾帧接力' : ''}）`,
+      'success',
+    );
+  },
+
   locateNode: (nodeId) => {
     set({
       activePage: 'canvas',
@@ -805,6 +966,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (ev.output.selected_candidate_id)
               patch.selectedCandidateId = ev.output.selected_candidate_id;
             if (ev.output.text) patch.outputText = ev.output.text;
+            if (ev.output.episode_title) patch.episodeTitle = ev.output.episode_title;
+            if (ev.output.style_note) patch.styleNote = ev.output.style_note;
+            if (ev.output.script_characters) patch.scriptCharacters = ev.output.script_characters;
+            if (ev.output.script_scenes) patch.scriptScenes = ev.output.script_scenes;
+            if (ev.output.script_shots) patch.scriptShots = ev.output.script_shots;
             if (ev.output.video_url) patch.outputVideoUrl = ev.output.video_url;
             if (ev.output.export_video_url) patch.exportVideoUrl = ev.output.export_video_url;
             if (ev.output.export_zip_url) patch.exportZipUrl = ev.output.export_zip_url;

@@ -14,13 +14,13 @@ export interface NodeCatalogItem {
 export const NODE_CATALOG: NodeCatalogItem[] = [
   {
     kind: 'text',
-    name: '文本输入',
+    name: '文本 / 小说选章',
     shortTag: '文本',
-    description: '撰写创意脚本、分镜提示词或旁白文本',
+    description: '手写创意或上传整本小说 (.txt/.md/.docx) 自动切章选用',
     tagClass: 'bg-blue-500 text-white',
     minimapColor: '#3B82F6',
     defaultData: {
-      title: '创意文本设定',
+      title: '小说选章 / 脚本输入',
       textContent: '主角人设与场景：年轻东亚女生，城市霓虹街头，电影感自然光。',
     },
   },
@@ -52,14 +52,19 @@ export const NODE_CATALOG: NodeCatalogItem[] = [
   },
   {
     kind: 'write',
-    name: 'AI 写作',
-    shortTag: '写作',
-    description: '调用能力池/大模型扩展剧情、分镜或润色',
+    name: 'AI 编剧 / 分镜',
+    shortTag: '剧本',
+    description: '优先用小米 V2.6 / 外部模型把小说章节润色成可一键展开的多镜剧本',
     tagClass: 'bg-violet-500 text-white',
     minimapColor: '#8B5CF6',
     defaultData: {
-      title: 'AI 分镜脚本扩写',
-      prompt: '根据上游设定，拆写 3 段 10 秒连贯竖屏街舞运镜描述，节奏紧凑。',
+      title: 'AI 编剧润色与拆镜',
+      writeMode: 'script_storyboard',
+      scriptShotCount: 4,
+      scriptShotDuration: 6,
+      visualStyle: '电影质感写实短剧',
+      chainTailFrames: true,
+      prompt: '保留原章高能冲突与情绪反转，把心理描写转化为看得见的眼神、微表情和电影感镜头动作。',
       model: 'auto',
       accountId: 'auto',
     },
@@ -659,6 +664,74 @@ export function createEcommerceTemplate(): {
     { id: 'ec_e5', source: 'ec_pick_1', target: 'ec_vid_2', type: 'default' },
     { id: 'ec_e6', source: 'ec_vid_1', target: 'ec_export_1', type: 'default' },
     { id: 'ec_e7', source: 'ec_vid_2', target: 'ec_export_1', type: 'default' },
+  ];
+  return { nodes, edges };
+}
+
+/** Novel Chapter -> Xiaomi MiMo Screenwriter Storyboard -> Character(3-View) + Scene Refs -> Multi-shot Drama */
+export function createNovelDramaTemplate(): {
+  nodes: Node<WorkflowNodeData>[];
+  edges: Edge[];
+} {
+  const nodes: Node<WorkflowNodeData>[] = [
+    {
+      id: 'nd_novel',
+      type: 'workflowNode',
+      position: { x: 48, y: 80 },
+      data: {
+        kind: 'text',
+        title: '小说导入与选章',
+        textContent:
+          '第一章 雨夜重逢\n\n深秋的雨拍打着咖啡馆的落地窗。林婉儿推门而入，米色风衣肩头沾着水珠，目光瞬间定格在靠窗角落那个熟悉的背影上。那人缓缓放下咖啡杯，转过头来，昏黄的吊灯光落在他冷峻的侧脸上：“五年了，你终于肯来见我。”林婉儿握紧手包，指节微微发白，嘴角却勾起一抹冷静的弧度。',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'nd_script',
+      type: 'workflowNode',
+      position: { x: 476, y: 80 },
+      data: {
+        kind: 'write',
+        title: 'AI 编剧润色与拆镜',
+        writeMode: 'script_storyboard',
+        scriptShotCount: 4,
+        scriptShotDuration: 6,
+        visualStyle: '电影质感都市悬疑短剧',
+        chainTailFrames: true,
+        prompt: '把选中的小说章节润色成紧凑有戏剧张力的 4 镜短剧分镜，突出人物眼神特写、雨夜光影和情绪反转。',
+        model: 'auto',
+        accountId: 'auto',
+        status: 'idle',
+      },
+    },
+    {
+      id: 'nd_char',
+      type: 'workflowNode',
+      position: { x: 476, y: 340 },
+      data: {
+        kind: 'asset',
+        assetCategory: 'character',
+        title: '主角人物卡 (@Image1 · 人物库选/三视图)',
+        prompt: '从「人物库」选定主角定妆照或三视图作为 @Image1，锁死全集人脸与穿搭',
+        previewUrl: DEMO_STREET_POSTER_1,
+        status: 'idle',
+      },
+    },
+    {
+      id: 'nd_scene',
+      type: 'workflowNode',
+      position: { x: 476, y: 660 },
+      data: {
+        kind: 'asset',
+        assetCategory: 'scene',
+        title: '主场景底图 (@Image2 · 场景库选)',
+        prompt: '从「场景库」选定或用 Muse AI 生成纯环境空镜作为 @Image2，确保全集场景光影统一',
+        status: 'idle',
+      },
+    },
+  ];
+  const edges: Edge[] = [
+    { id: 'nd_e1', source: 'nd_novel', target: 'nd_script', type: 'default' },
   ];
   return { nodes, edges };
 }

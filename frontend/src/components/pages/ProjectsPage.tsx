@@ -1,4 +1,4 @@
-import { Clapperboard, FilePlus2, FolderOpen, Repeat, Scissors, Sparkles, Trash2 } from 'lucide-react';
+import { BookOpen, Clapperboard, FilePlus2, FolderOpen, Repeat, Scissors, Sparkles, Trash2 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 
 export function ProjectsPage({ mode }: { mode: 'apps' | 'projects' }) {
@@ -20,6 +20,27 @@ export function ProjectsPage({ mode }: { mode: 'apps' | 'projects' }) {
               </p>
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => createNewProject('novel_drama')}
+                className="group rounded-2xl border border-violet-200/90 bg-white p-5 text-left shadow-xs transition hover:border-violet-500 hover:shadow-md"
+              >
+                <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
+                  <BookOpen className="h-5 w-5" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[15px] font-bold text-slate-900 group-hover:text-violet-700">
+                    小说选章 → AI 剧本短剧
+                  </span>
+                  <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-700">
+                    小米 V2.6 + Muse
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500">
+                  上传整本小说自动切章 → 小米 V2.6 润色成结构化分镜剧本 → 绑定人物三视图 + 场景底图 → 一键展开多镜并拼接
+                </p>
+              </button>
+
               <button
                 type="button"
                 onClick={() => createNewProject('street_dance')}
