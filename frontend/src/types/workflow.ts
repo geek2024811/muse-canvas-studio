@@ -98,7 +98,8 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   aspectRatio?: 'auto' | '9:16' | '16:9' | '1:1' | '3:4' | '4:3' | '21:9';
   duration?: number;       // 4-30 seconds for video
   autoDuration?: boolean;  // automatically match upstream source/split duration (4-15s)
-  autoPrompt?: boolean;    // automatically inspect source video + character photo via Muse Spark before running
+  autoPrompt?: boolean;    // automatically inspect source video + character photo before running
+  autoPromptSignature?: string; // media fingerprint of the last auto-matched prompt (prevents redundant LLM calls on retry)
   swapScope?: 'full' | 'face_only'; // 'full' replaces face+outfit; 'face_only' swaps face only & keeps original video outfit/body
   candidateCount?: number; // 1-4 candidates for image node
   videoMode?: 'auto' | 'edit' | 'extend';

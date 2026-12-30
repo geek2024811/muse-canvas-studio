@@ -1000,6 +1000,14 @@ class WorkflowOrchestrator:
                     cache_key = f"img|{swap_scope}|{src_frame_p or src_vid_p}|{char_img_p}"
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
+                        if (
+                            not cached
+                            and data.get("autoPromptSignature") == cache_key
+                            and (data.get("prompt") or "").strip()
+                        ):
+                            cached = str(data.get("prompt")).strip()
+                            ctx.auto_prompt_cache[cache_key] = cached
+                            app_log.info("[自动提示词复用] %s 素材未变，直接复用已匹配提示词（0 消耗）", title)
                         if not cached:
                             ext_provs = await db.list_external_providers(include_secret=True)
                             ext_vision = pick_external_vision_provider(pool_cfg, ext_provs)
@@ -1028,6 +1036,14 @@ class WorkflowOrchestrator:
                             ctx.auto_prompt_cache[cache_key] = cached
                     base_img_prompt = cached
                     resolved_img_prompt = cached
+                    await self._emit_node(
+                        ctx,
+                        node,
+                        "running",
+                        progress=10,
+                        status_message="已锁定专属重绘提示词，准备出图...",
+                        output={"resolved_prompt": resolved_img_prompt, "auto_prompt_sig": cache_key},
+                    )
                 full_prompt = "\n".join(p for p in [upstream["text"], base_img_prompt] if p).strip()
                 await self._emit_node(
                     ctx,
@@ -1315,8 +1331,18 @@ class WorkflowOrchestrator:
                     extra_imgs = upstream["image_paths"][1:3]
                     extra_key = "|".join(str(p) for p in extra_imgs)
                     cache_key = f"vid|{effective_video_mode}|{swap_scope}|{shared_frame or ref_vid_path}|{ref_img_path}|{extra_key}|{split_strip}"
+                    reused_prev_prompt = False
                     async with ctx.auto_prompt_lock:
                         cached = ctx.auto_prompt_cache.get(cache_key)
+                        if (
+                            not cached
+                            and data.get("autoPromptSignature") == cache_key
+                            and (data.get("prompt") or "").strip()
+                        ):
+                            cached = str(data.get("prompt")).strip()
+                            ctx.auto_prompt_cache[cache_key] = cached
+                            reused_prev_prompt = True
+                            app_log.info("[自动提示词复用] %s 素材未变，跳过重复看图直接复用上次提示词", title)
                         if not cached:
                             ext_provs = await db.list_external_providers(include_secret=True)
                             ext_vision = pick_external_vision_provider(pool_cfg, ext_provs)
@@ -1351,8 +1377,12 @@ class WorkflowOrchestrator:
                         node,
                         "running",
                         progress=12,
-                        status_message="已自动匹配专属提示词，准备生成视频...",
-                        output={"resolved_prompt": resolved_vid_prompt},
+                        status_message=(
+                            "素材未变，已直接复用上次专属提示词（免重复调用外部模型）..."
+                            if reused_prev_prompt
+                            else "已自动匹配专属提示词，准备生成视频..."
+                        ),
+                        output={"resolved_prompt": resolved_vid_prompt, "auto_prompt_sig": cache_key},
                     )
 
                 if ctx.mode == "mock":

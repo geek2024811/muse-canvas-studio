@@ -409,6 +409,8 @@ async def sync_node_runtime_to_project(
                     data["duration"] = output["resolved_duration"]
                 if output.get("resolved_prompt"):
                     data["prompt"] = output["resolved_prompt"]
+                if output.get("auto_prompt_sig"):
+                    data["autoPromptSignature"] = output["auto_prompt_sig"]
             changed = True
             break
         if changed:

@@ -1006,6 +1006,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             if (ev.output.source_duration_ms) patch.sourceDurationMs = ev.output.source_duration_ms;
             if (ev.output.resolved_duration) patch.duration = ev.output.resolved_duration;
             if (ev.output.resolved_prompt) patch.prompt = ev.output.resolved_prompt;
+            if (ev.output.auto_prompt_sig) patch.autoPromptSignature = ev.output.auto_prompt_sig;
           }
           set((s) => ({
             nodes: s.nodes.map((n) =>
