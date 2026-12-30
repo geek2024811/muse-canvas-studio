@@ -58,6 +58,14 @@ export function AssetsPage() {
   });
 
   const handleCleanup = async (scope: 'temp' | 'generated') => {
+    if (
+      scope === 'generated' &&
+      !window.confirm(
+        '确定要清空素材库中「所有 AI 生成的图片、视频与导出成片」吗？\n\n仅保留你本地上传或抖音提取的原素材；画布上已经生成的成片预览也会一起删掉。\n如果只想清拆镜/测试临时文件，请点取消并改点黄色「仅清临时文件」按钮。',
+      )
+    ) {
+      return;
+    }
     setCleaning(true);
     try {
       const res = await api.cleanupAssets(scope);
@@ -152,18 +160,18 @@ export function AssetsPage() {
               disabled={cleaning}
               onClick={() => handleCleanup('temp')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-[13px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-              title="一键删除拆镜分段、抽帧、音轨和演练测试产生的中间文件（保留你上传的原素材与真实成片）"
+              title="安全清理：只删除拆镜临时切段、抽帧、音轨和演练文件，绝不删你的原素材和真实 Muse 成片"
             >
-              <Sparkles className="h-4 w-4" /> 清理中间/测试废片{intermediateCount > 0 ? ` (${intermediateCount})` : ''}
+              <Sparkles className="h-4 w-4" /> 仅清临时文件{intermediateCount > 0 ? ` (${intermediateCount})` : ''}
             </button>
             <button
               type="button"
               disabled={cleaning}
               onClick={() => handleCleanup('generated')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-[13px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-              title="删除所有生成物与废片，仅保留你本地上传的原始素材"
+              title="危险操作：删除所有 AI 生成图、生成视频和导出成片，仅保留原始上传素材（需二次确认）"
             >
-              <Trash2 className="h-4 w-4" /> 清空废片(留原素材)
+              <Trash2 className="h-4 w-4" /> 清空全部生成物(含成片)
             </button>
             <button
               type="button"
