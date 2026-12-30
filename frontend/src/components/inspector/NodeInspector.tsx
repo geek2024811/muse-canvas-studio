@@ -8,6 +8,7 @@ import {
   Link2,
   Loader2,
   Play,
+  Plus,
   Sparkles,
   Trash2,
   Upload,
@@ -18,6 +19,23 @@ import { NODE_CATALOG_MAP } from '../../templates/workflows';
 import { useAppStore } from '../../stores/appStore';
 
 const ASPECT_RATIOS = ['auto', '9:16', '16:9', '1:1', '3:4', '4:3', '21:9'] as const;
+const PROMPT_PRESETS_KEY = 'muse_canvas_custom_prompt_presets_v1';
+
+interface PromptPreset {
+  id: string;
+  label: string;
+  text: string;
+}
+
+function loadPromptPresets(): PromptPreset[] {
+  try {
+    const raw = localStorage.getItem(PROMPT_PRESETS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export function NodeInspector() {
   const inspectorOpen = useAppStore((s) => s.inspectorOpen);
@@ -46,6 +64,19 @@ export function NodeInspector() {
   const [importingLink, setImportingLink] = useState(false);
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [libraryFilter, setLibraryFilter] = useState<'image' | 'video' | 'all'>('image');
+  const [presets, setPresets] = useState<PromptPreset[]>(() => loadPromptPresets());
+  const [showAddPreset, setShowAddPreset] = useState(false);
+  const [presetLabel, setPresetLabel] = useState('');
+  const [presetText, setPresetText] = useState('');
+
+  const persistPresets = (next: PromptPreset[]) => {
+    setPresets(next);
+    try {
+      localStorage.setItem(PROMPT_PRESETS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
 
   if (!inspectorOpen || !selectedNodeId) return null;
   const node = nodes.find((n) => n.id === selectedNodeId);
@@ -695,20 +726,134 @@ export function NodeInspector() {
               className="w-full rounded-xl border border-slate-200 p-3.5 text-[13.5px] leading-relaxed text-slate-800 outline-none focus:border-blue-400"
             />
             {(data.kind === 'video' || data.kind === 'image') && (
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-100 bg-violet-50/50 px-3 py-2 text-[12.5px] text-violet-800">
-                <span className="flex items-center gap-2 font-medium">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(data.autoPrompt)}
-                    onChange={(e) => updateNodeData(node.id, { autoPrompt: e.target.checked })}
-                    className="h-4 w-4 rounded border-slate-300 text-violet-600"
-                  />
-                  <span>运行时自动看图匹配专属提示词</span>
-                </span>
-                <span className="shrink-0 text-[11.5px] text-violet-500">
-                  {data.autoPrompt ? '换素材自动更新' : '已锁定手改内容'}
-                </span>
-              </label>
+              <>
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-100 bg-violet-50/50 px-3 py-2 text-[12.5px] text-violet-800">
+                  <span className="flex items-center gap-2 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(data.autoPrompt)}
+                      onChange={(e) => updateNodeData(node.id, { autoPrompt: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-300 text-violet-600"
+                    />
+                    <span>运行时自动看图匹配专属提示词</span>
+                  </span>
+                  <span className="shrink-0 text-[11.5px] text-violet-500">
+                    {data.autoPrompt ? '换素材自动更新' : '已锁定手改内容'}
+                  </span>
+                </label>
+
+                {/* User-managed custom prompt snippet presets */}
+                <div className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-semibold text-slate-600">
+                      我的常用提示词预设（点击一键追加）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddPreset((v) => !v)}
+                      className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11.5px] font-semibold text-slate-600 hover:border-blue-300 hover:text-blue-600"
+                    >
+                      <Plus className="h-3 w-3" /> {showAddPreset ? '收起' : '新增预设'}
+                    </button>
+                  </div>
+
+                  {showAddPreset && (
+                    <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5">
+                      <input
+                        value={presetLabel}
+                        onChange={(e) => setPresetLabel(e.target.value)}
+                        placeholder="预设简称（如：棚拍质感 / 胶片暖光）"
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12px] outline-none focus:border-blue-400"
+                      />
+                      <textarea
+                        rows={2}
+                        value={presetText}
+                        onChange={(e) => setPresetText(e.target.value)}
+                        placeholder="输入你常用的风格、光影或场景补充词..."
+                        className="w-full rounded-lg border border-slate-200 p-2 text-[12px] outline-none focus:border-blue-400"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddPreset(false)}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11.5px] text-slate-500 hover:bg-slate-50"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const lbl = presetLabel.trim();
+                            const txt = presetText.trim();
+                            if (!lbl || !txt) {
+                              pushToast('请填写预设简称和提示词内容', 'error');
+                              return;
+                            }
+                            const next: PromptPreset[] = [
+                              ...presets,
+                              { id: `pr_${Date.now().toString(36)}`, label: lbl, text: txt },
+                            ];
+                            persistPresets(next);
+                            setPresetLabel('');
+                            setPresetText('');
+                            setShowAddPreset(false);
+                            pushToast(`已保存预设「${lbl}」`, 'success');
+                          }}
+                          className="rounded-lg bg-blue-600 px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-blue-700"
+                        >
+                          保存预设
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {presets.length === 0 ? (
+                    <div className="text-[11.5px] text-slate-400">
+                      暂无自定义预设，点右上角「新增预设」保存你的常用风格短语后可一键点选追加。
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {presets.map((pr) => (
+                        <span
+                          key={pr.id}
+                          className="inline-flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white text-[12px] shadow-2xs"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const cur = (data.prompt || '').trim();
+                              if (cur.includes(pr.text)) {
+                                pushToast(`当前提示词已包含「${pr.label}」`, 'info');
+                                return;
+                              }
+                              const sep = cur && !/[。；;.!?]$/.test(cur) ? '；' : cur ? ' ' : '';
+                              updateNodeData(node.id, {
+                                prompt: `${cur}${sep}${pr.text}`,
+                                autoPrompt: false,
+                              });
+                              pushToast(`已追加预设「${pr.label}」`, 'success');
+                            }}
+                            title={pr.text}
+                            className="px-2.5 py-1 font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                          >
+                            + {pr.label}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              persistPresets(presets.filter((x) => x.id !== pr.id));
+                            }}
+                            title="删除该预设"
+                            className="border-l border-slate-100 px-1.5 py-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
           </div>
         )}
