@@ -35,7 +35,7 @@ def pick_external_vision_provider(
                     "model": mdl,
                 }
 
-    # Auto mode: prefer vision-capable model (e.g. Xiaomi mimo-v2-omni) from configured third-party providers
+    # Auto mode: prefer vision-capable model (e.g. Xiaomi mimo-v2.6-flash / mimo-v2.6-pro) from configured third-party providers
     for prov in enabled:
         for m in prov.get("models") or []:
             ml = m.lower()

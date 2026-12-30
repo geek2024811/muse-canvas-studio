@@ -62,14 +62,14 @@ export function PoolPage() {
   const [provName, setProvName] = useState('小米 MiMo');
   const [provUrl, setProvUrl] = useState('https://api.xiaomimimo.com/v1');
   const [provKey, setProvKey] = useState('');
-  const [provModels, setProvModels] = useState('mimo-v2-omni, mimo-v2-flash, mimo-v2-pro');
+  const [provModels, setProvModels] = useState('mimo-v2.6-flash, mimo-v2.6-pro, mimo-v2.6-pro-ultraspeed');
   const [testingProvId, setTestingProvId] = useState<string | null>(null);
 
   const applyProviderPreset = (preset: 'xiaomi' | 'deepseek' | 'openai') => {
     if (preset === 'xiaomi') {
       setProvName('小米 MiMo');
       setProvUrl('https://api.xiaomimimo.com/v1');
-      setProvModels('mimo-v2-omni, mimo-v2-flash, mimo-v2-pro');
+      setProvModels('mimo-v2.6-flash, mimo-v2.6-pro, mimo-v2.6-pro-ultraspeed');
     } else if (preset === 'deepseek') {
       setProvName('DeepSeek');
       setProvUrl('https://api.deepseek.com/v1');
@@ -651,7 +651,7 @@ export function PoolPage() {
                 AI 看图自动匹配提示词默认引擎
               </div>
               <div className="text-[12px] text-violet-700/80">
-                默认自动优先走外部视觉模型（如小米 mimo-v2-omni），免抢占 Muse 视频队列；若未配置则回退 Muse Spark
+                默认自动优先走外部全模态视觉模型（如小米 mimo-v2.6-flash / mimo-v2.6-pro），免抢占 Muse 视频队列；若未配置则回退 Muse Spark
               </div>
             </div>
             <select
@@ -733,7 +733,7 @@ export function PoolPage() {
                 />
               </div>
               <p className="text-[12px] text-slate-500">
-                小米 MiMo 提示：按量 Key（<code className="rounded bg-slate-200/70 px-1">sk-...</code>）默认地址为 <code className="rounded bg-slate-200/70 px-1">https://api.xiaomimimo.com/v1</code>，视觉看图推荐放 <code className="rounded bg-slate-200/70 px-1">mimo-v2-omni</code> 在最前面；如果你的控制台是 V2.6 模型名也可直接改填。
+                小米 MiMo 提示：按量 Key（<code className="rounded bg-slate-200/70 px-1">sk-...</code>）默认地址为 <code className="rounded bg-slate-200/70 px-1">https://api.xiaomimimo.com/v1</code>，全模态视觉看图默认优先用 <code className="rounded bg-slate-200/70 px-1">mimo-v2.6-flash</code>（极速且便宜），也可以在上方引擎下拉框里切换到 <code className="rounded bg-slate-200/70 px-1">mimo-v2.6-pro</code> 或 <code className="rounded bg-slate-200/70 px-1">mimo-v2.6-pro-ultraspeed</code>。
               </p>
               <div className="flex justify-end gap-2">
                 <button

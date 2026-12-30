@@ -284,14 +284,18 @@ async def openai_compat_chat(
         for data_url in ref_data_urls:
             parts.append({"type": "image_url", "image_url": {"url": data_url}})
         content = parts
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
         "stream": False,
     }
+    # Xiaomi MiMo V2.6 models default to reasoning mode; disable thinking for fast, direct prompt/vision responses.
+    if "xiaomimimo.com" in base_url.lower() or model.lower().startswith("mimo-"):
+        payload["thinking"] = {"type": "disabled"}
     async with httpx.AsyncClient(timeout=120.0) as client:
         resp = await client.post(url, headers=headers, json=payload)
     if resp.status_code >= 400:
         raise Muse2ApiError(f"外部模型调用失败 ({resp.status_code}): {resp.text[:240]}")
     data = resp.json()
-    return (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    msg = (data.get("choices") or [{}])[0].get("message") or {}
+    return msg.get("content") or msg.get("reasoning_content") or ""
